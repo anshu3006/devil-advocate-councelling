@@ -16,6 +16,7 @@ from pathlib import Path
 import httpx
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 def load_env_file():
     """Read KEY=value lines from agora/.env without overriding real environment variables."""
@@ -41,7 +42,9 @@ PROVIDERS = {
         "label": "Gemini",
         "base": "https://generativelanguage.googleapis.com/v1beta/openai",
         "key": os.environ.get("GEMINI_API_KEY", ""),
-        "model": os.environ.get("GEMINI_MODEL", "gemini-3.5-flash"),
+        "model": os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+        # Tried in order when the main model is rate-limited or unavailable; each has its own free quota.
+        "backups": os.environ.get("GEMINI_BACKUP_MODELS", "").split(","),
         "extra": {"reasoning_effort": "low"},
     },
     "groq": {
@@ -49,6 +52,7 @@ PROVIDERS = {
         "base": "https://api.groq.com/openai/v1",
         "key": os.environ.get("GROQ_API_KEY", ""),
         "model": os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"),
+        "backups": os.environ.get("GROQ_BACKUP_MODELS", "openai/gpt-oss-20b").split(","),
         "extra": {"reasoning_effort": "low"},
     },
     "openrouter": {
@@ -63,9 +67,12 @@ PROVIDERS = {
 # Which provider handles which step. Change one here, or set e.g. AGORA_ROUTE_BRIEF=groq in .env.
 # A step whose provider has no API key runs on local Ollama.
 ROUTES = {
-    "assemble": "ollama",
+    "assemble": "groq",
     "expert0": "gemini",
     "expert1": "groq",
+    "expert2": "groq",
+    "expert3": "groq",
+    "expert4": "groq",
     "devil": "openrouter",
     "future": "gemini",
     "factcheck": "groq",
@@ -74,6 +81,32 @@ ROUTES = {
 }
 for _step in ROUTES:
     ROUTES[_step] = os.environ.get(f"AGORA_ROUTE_{_step.upper()}", ROUTES[_step]).lower()
+
+
+COOLDOWN = {}  # model -> time until which it is skipped after a rate limit
+
+
+def provider_chain(step):
+    """The routed provider with its main model first, then its backup models, skipping any cooling down."""
+    provider = provider_for(step)
+    if not provider:
+        return []
+    now = asyncio.get_event_loop().time()
+    models = [provider["model"]] + [m.strip() for m in provider.get("backups", []) if m.strip()]
+    chain = [dict(provider, model=m) for m in models if COOLDOWN.get(m, 0) <= now]
+    # If the whole provider is down, borrow the rescue provider before dropping to the slow local model.
+    rescue = PROVIDERS.get(os.environ.get("AGORA_RESCUE", "groq"))
+    if rescue and rescue["key"] and rescue is not provider and COOLDOWN.get(rescue["model"], 0) <= now:
+        chain.append(rescue)
+    return chain
+
+
+def note_failure(model, exc):
+    """After a rate limit or outage, skip that model for a while instead of retrying it every turn."""
+    text = str(exc)
+    stalled = isinstance(exc, (httpx.TimeoutException, httpx.TransportError))
+    if stalled or " 429" in text or " 503" in text or "quota" in text.lower():
+        COOLDOWN[model] = asyncio.get_event_loop().time() + 300
 
 
 def provider_for(step):
@@ -91,7 +124,9 @@ def model_label(step):
     name = provider["model"].split("/")[-1].removesuffix(":free")
     return f"{name} ({provider['label']})"
 
-EXPERTS = int(os.environ.get("AGORA_EXPERTS", "2"))  # plus Devil's Advocate and Future-You
+# Domain experts chosen per dilemma. With the Devil's Advocate the panel is 3 to 6, plus Future-You.
+EXPERTS_MIN = int(os.environ.get("AGORA_EXPERTS_MIN", "2"))
+EXPERTS_MAX = int(os.environ.get("AGORA_EXPERTS_MAX", "5"))
 ROUNDS = int(os.environ.get("AGORA_ROUNDS", "2"))
 TURN_TOKENS = 140
 
@@ -129,6 +164,18 @@ def replay_path(replay_id):
     if HISTORY_ID.match(replay_id):
         return HISTORY / f"{replay_id}.json"
     return None
+
+
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+@app.middleware("http")
+async def no_stale_assets(request, call_next):
+    """Always serve the newest page, styles and script, so a refresh never shows an old version."""
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 @app.get("/")
@@ -172,7 +219,8 @@ async def list_replays():
             when = datetime.strptime(replay_id, "%Y%m%d-%H%M%S").isoformat(timespec="minutes")
         if not when:
             when = datetime.fromtimestamp(path.stat().st_mtime).isoformat(timespec="minutes")
-        items.append({"id": replay_id, "dilemma": rec.get("dilemma", ""), "saved_at": when})
+        items.append({"id": replay_id, "dilemma": rec.get("dilemma", ""), "saved_at": when,
+                      "partial": rec.get("complete") is False})
     return items
 
 
@@ -272,7 +320,9 @@ async def cloud_stream(client, provider, system, user, max_tokens):
     body = cloud_body(provider, system, user, max_tokens, 0.8)
     body["stream"] = True
     headers = {"Authorization": f"Bearer {provider['key']}"}
-    async with client.stream("POST", f"{provider['base']}/chat/completions", json=body, headers=headers) as resp:
+    # A stalled provider must not freeze the debate: give up if no data arrives for 15 seconds.
+    limits = httpx.Timeout(15.0, connect=8.0)
+    async with client.stream("POST", f"{provider['base']}/chat/completions", json=body, headers=headers, timeout=limits) as resp:
         if resp.status_code >= 400:
             detail = (await resp.aread()).decode("utf-8", "replace")[:300]
             raise RuntimeError(f"{provider['label']} returned {resp.status_code}: {detail}")
@@ -293,20 +343,17 @@ async def cloud_json(client, provider, system, user, schema, max_tokens):
     body = cloud_body(provider, system, user, max_tokens, 0.3)
     body["response_format"] = {"type": "json_object"}
     headers = {"Authorization": f"Bearer {provider['key']}"}
-    resp = await client.post(f"{provider['base']}/chat/completions", json=body, headers=headers)
-    if resp.status_code == 429:  # per-minute limit: wait once, then try again
-        await asyncio.sleep(20)
-        resp = await client.post(f"{provider['base']}/chat/completions", json=body, headers=headers)
+    resp = await client.post(f"{provider['base']}/chat/completions", json=body, headers=headers,
+                             timeout=httpx.Timeout(45.0, connect=8.0))
     if resp.status_code >= 400:
         raise RuntimeError(f"{provider['label']} returned {resp.status_code}: {resp.text[:300]}")
     return json.loads(resp.json()["choices"][0]["message"]["content"])
 
 
 async def chat_stream(client, step, system, user, max_tokens=TURN_TOKENS):
-    """Stream a reply for a step from its routed provider, falling back to local Ollama."""
-    provider = provider_for(step)
-    started = False
-    if provider:
+    """Stream a reply for a step: its routed model, then that provider's backups, then local Ollama."""
+    for provider in provider_chain(step):
+        started = False
         try:
             async for piece in cloud_stream(client, provider, system, user, max_tokens):
                 started = True
@@ -316,19 +363,20 @@ async def chat_stream(client, step, system, user, max_tokens=TURN_TOKENS):
         except Exception as exc:
             if started:  # part of the reply is already on screen, so do not restart it
                 return
-            print(f"[agora] {step}: {exc}; using local model instead", flush=True)
+            note_failure(provider["model"], exc)
+            print(f"[agora] {step}: {provider['model']} failed ({type(exc).__name__} {str(exc)[:120]}); trying next", flush=True)
     async for piece in ollama_stream(client, system, user, max_tokens):
         yield piece
 
 
 async def chat_json(client, step, system, user, schema, max_tokens=700):
-    """Get JSON for a step from its routed provider, falling back to local Ollama."""
-    provider = provider_for(step)
-    if provider:
+    """Get JSON for a step: its routed model, then that provider's backups, then local Ollama."""
+    for provider in provider_chain(step):
         try:
             return await cloud_json(client, provider, system, user, schema, max_tokens)
         except Exception as exc:
-            print(f"[agora] {step}: {exc}; using local model instead", flush=True)
+            note_failure(provider["model"], exc)
+            print(f"[agora] {step}: {provider['model']} failed ({type(exc).__name__} {str(exc)[:120]}); trying next", flush=True)
     return await ollama_json(client, system, user, schema, max_tokens)
 
 
@@ -349,8 +397,8 @@ async def assemble(client, dilemma):
         "properties": {
             "experts": {
                 "type": "array",
-                "minItems": EXPERTS,
-                "maxItems": EXPERTS,
+                "minItems": EXPERTS_MIN,
+                "maxItems": EXPERTS_MAX,
                 "items": {
                     "type": "object",
                     "properties": {
@@ -367,14 +415,18 @@ async def assemble(client, dilemma):
     }
     system = (
         "You assemble a panel of experts to debate a person's dilemma. "
-        f"Pick exactly {EXPERTS} experts whose professional viewpoints genuinely conflict. "
-        "name = a short job title like 'Career Counsellor'. role = one sentence on their expertise. "
-        "stance = one sentence on the position they will argue. "
+        f"Pick between {EXPERTS_MIN} and {EXPERTS_MAX} experts, as many as the dilemma needs: "
+        f"{EXPERTS_MIN} only for a narrow technical choice; 3 for most career and life decisions; "
+        f"4 to {EXPERTS_MAX} when it involves money, family, health, law or several stakeholders. Each expert must bring a viewpoint none of the others covers, and their "
+        "positions should genuinely conflict. Do not include a devil's advocate or the person themselves; "
+        "those are added separately. "
+        "name = a short job title like 'Career Counsellor'. role = their expertise, under 15 words. "
+        "stance = the position they will argue, under 15 words. "
         "options = the choices the person is actually deciding between, each under 6 words. "
         "Usually exactly 2; add a third only if the dilemma itself names it. Never invent options."
     )
-    data = await chat_json(client, "assemble", system, f"Dilemma: {dilemma}", schema, max_tokens=350)
-    panel = [dict(e, kind="expert", step=f"expert{i}") for i, e in enumerate(data["experts"][:EXPERTS])]
+    data = await chat_json(client, "assemble", system, f"Dilemma: {dilemma}", schema, max_tokens=650)
+    panel = [dict(e, kind="expert", step=f"expert{i}") for i, e in enumerate(data["experts"][:EXPERTS_MAX])]
     panel.append({
         "name": "Devil's Advocate",
         "kind": "devil",
@@ -584,6 +636,20 @@ async def debate(ws: WebSocket):
     reader_task = asyncio.create_task(reader())
 
     events = []  # everything sent to the browser, kept so the debate can be replayed
+    dilemma, priorities, saved = "", {}, False
+
+    def save_recording(complete):
+        """Write this debate to the archive. Unfinished debates are kept too, marked as partial."""
+        HISTORY.mkdir(parents=True, exist_ok=True)
+        now = datetime.now()
+        recording = {"dilemma": dilemma, "priorities": priorities, "model": MODEL, "complete": complete,
+                     "saved_at": now.isoformat(timespec="minutes"), "events": events}
+        text = json.dumps(recording)
+        (HISTORY / f"{now.strftime('%Y%m%d-%H%M%S')}.json").write_text(text, encoding="utf-8")
+        if complete:
+            LATEST.write_text(text, encoding="utf-8")
+            if not DEMO.exists():
+                shutil.copyfile(LATEST, DEMO)
 
     async def send(msg):
         events.append(msg)
@@ -665,14 +731,8 @@ async def debate(ws: WebSocket):
             await send({"type": "brief", "brief": brief})
             await send({"type": "stage", "stage": "done"})
 
-        HISTORY.mkdir(parents=True, exist_ok=True)
-        now = datetime.now()
-        recording = {"dilemma": dilemma, "priorities": priorities, "model": MODEL,
-                     "saved_at": now.isoformat(timespec="minutes"), "events": events}
-        LATEST.write_text(json.dumps(recording), encoding="utf-8")
-        (HISTORY / f"{now.strftime('%Y%m%d-%H%M%S')}.json").write_text(json.dumps(recording), encoding="utf-8")
-        if not DEMO.exists():
-            shutil.copyfile(LATEST, DEMO)
+        save_recording(True)
+        saved = True
     except WebSocketDisconnect:
         pass
     except httpx.ConnectError:
@@ -684,3 +744,8 @@ async def debate(ws: WebSocket):
             pass
     finally:
         reader_task.cancel()
+        if not saved and any(e.get("type") == "turn_end" for e in events):
+            try:
+                save_recording(False)  # stopped early: keep what was said
+            except OSError:
+                pass

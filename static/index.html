@@ -3,496 +3,400 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
 <title>AGORA — a council that argues before you decide</title>
-<style>
-  :root {
-    --bg: #f6f1e7; --card: #fffdf8; --ink: #23201b; --muted: #766e62; --line: #e2d9c8;
-    --accent: #b4532a; --accent-ink: #fff;
-    --evidence: #1f7a4d; --opinion: #2f5fa8; --assumption: #b0701a;
-    --c0: #2f5fa8; --c1: #1f7a4d; --c2: #a8322f; --c3: #7a3fa0; --c4: #b0701a; --c5: #0f7f86;
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 Georgia, "Times New Roman", serif; }
-  .wrap { max-width: 860px; margin: 0 auto; padding: 28px 18px 80px; }
-  header h1 { margin: 0; font-size: 40px; letter-spacing: 0.14em; }
-  header p { margin: 4px 0 22px; color: var(--muted); font-style: italic; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin-bottom: 16px; }
-  h2 { font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; font-family: system-ui, sans-serif; }
-  textarea, input[type=text] { width: 100%; font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); }
-  textarea { min-height: 84px; resize: vertical; }
-  button { font: 600 15px system-ui, sans-serif; background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 8px; padding: 10px 18px; cursor: pointer; }
-  button:disabled { opacity: 0.5; cursor: default; }
-  button.ghost { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
-  .sliders { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 20px; margin: 14px 0; }
-  .sliders label { font: 14px system-ui, sans-serif; display: flex; flex-direction: column; gap: 2px; text-transform: capitalize; }
-  .sliders span { color: var(--muted); float: right; }
-  input[type=range] { accent-color: var(--accent); width: 100%; }
-  .examples { font: 13px system-ui, sans-serif; color: var(--muted); margin-top: 8px; }
-  .examples a { color: var(--accent); cursor: pointer; text-decoration: underline; margin-right: 10px; }
-  .stages { display: flex; gap: 6px; margin-bottom: 16px; font: 600 12px system-ui, sans-serif; letter-spacing: 0.08em; text-transform: uppercase; }
-  .stages div { flex: 1; text-align: center; padding: 8px 4px; border-radius: 6px; background: #ebe3d3; color: var(--muted); }
-  .stages div.on { background: var(--accent); color: #fff; }
-  .stages div.past { background: #d9c9b0; color: var(--ink); }
-  .banner { background: #fff4d6; border: 1px solid #e5c56b; border-radius: 8px; padding: 10px 14px; margin-bottom: 16px; font: 14px system-ui, sans-serif; }
-  .error { background: #fde4e1; border-color: #e0958d; }
-  .panel { display: flex; flex-wrap: wrap; gap: 10px; }
-  .seat { flex: 1 1 180px; border-left: 4px solid var(--col); padding: 4px 0 4px 10px; }
-  .seat b { font-family: system-ui, sans-serif; font-size: 15px; color: var(--col); }
-  .seat small.model { margin-top: 4px; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--col); opacity: 0.8; }
-  .seat small { display: block; color: var(--muted); font: 13px/1.4 system-ui, sans-serif; }
-  .round { text-align: center; color: var(--muted); font: 600 12px system-ui, sans-serif; letter-spacing: 0.12em; text-transform: uppercase; margin: 18px 0 10px; }
-  .turn { border-left: 4px solid var(--col); background: var(--card); border-radius: 0 8px 8px 0; padding: 10px 14px; margin-bottom: 10px; border-top: 1px solid var(--line); border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-  .turn .who { font: 700 14px system-ui, sans-serif; color: var(--col); }
-  .turn.user { --col: var(--ink); background: #efe8da; }
-  .turn .text.live::after { content: "▍"; animation: blink 1s steps(2) infinite; color: var(--col); }
-  @keyframes blink { 50% { opacity: 0; } }
-  .claim { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); font: 13px/1.45 system-ui, sans-serif; }
-  .tag { display: inline-block; font-weight: 700; font-size: 11px; letter-spacing: 0.06em; color: #fff; border-radius: 4px; padding: 1px 6px; margin-right: 6px; }
-  .tag.EVIDENCE { background: var(--evidence); } .tag.OPINION { background: var(--opinion); } .tag.ASSUMPTION { background: var(--assumption); }
-  .claim i { color: var(--muted); }
-  .status { color: var(--muted); font: italic 14px system-ui, sans-serif; margin: 8px 0; min-height: 20px; }
-  .interject { display: flex; gap: 8px; margin: 14px 0; }
-  .map { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-  @media (max-width: 640px) { .map { grid-template-columns: 1fr; } }
-  .map ul { margin: 0; padding-left: 18px; }
-  .split { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
-  .split b { display: block; margin-bottom: 6px; }
-  .split .sides { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font: 13px/1.45 system-ui, sans-serif; }
-  .split .sides div { background: #f3ecdf; border-radius: 6px; padding: 8px; }
-  .crux { background: #23201b; color: #f6f1e7; border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; }
-  .crux h2 { color: #d8b79f; }
-  .crux p { margin: 6px 0; font-size: 19px; }
-  .opt { margin-bottom: 14px; }
-  .opt .row { display: flex; justify-content: space-between; font-family: system-ui, sans-serif; font-weight: 600; }
-  .bar { height: 12px; background: #ebe3d3; border-radius: 6px; overflow: hidden; margin: 4px 0; }
-  .bar div { height: 100%; background: var(--accent); transition: width 0.3s; }
-  .opt small { color: var(--muted); font: 13px system-ui, sans-serif; }
-  .note { color: var(--muted); font: 13px system-ui, sans-serif; margin-top: 8px; }
-  #agree { margin: 0; padding-left: 18px; }
-  #mapGraph svg { width: 100%; height: auto; display: block; }
-  .mapbox { font: 12.5px/1.4 system-ui, sans-serif; height: 100%; box-sizing: border-box; border-radius: 8px; padding: 8px 10px; overflow: hidden; }
-  .mapbox.issue { background: #23201b; color: #f6f1e7; font-weight: 600; font-size: 13.5px; display: flex; align-items: center; justify-content: center; text-align: center; }
-  .mapbox.side { background: #f3ecdf; border: 1px solid var(--line); color: var(--ink); }
-  .mapbox.side b { display: block; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-bottom: 3px; }
-  #printHead { display: none; }
-  #brief button { margin: 0 8px 8px 0; }
-  .stance-sum { font: 600 16px system-ui, sans-serif; margin: 0 0 12px; }
-  .stance-row { display: grid; grid-template-columns: 170px 92px 1fr; gap: 12px; align-items: start; padding: 10px 0; border-top: 1px solid var(--line); font: 14px/1.45 system-ui, sans-serif; }
-  .stance-row .who { font-weight: 700; color: var(--col); }
-  .stance-row .path { color: var(--ink); }
-  .stance-row .path i { display: block; color: var(--muted); margin-top: 2px; }
-  .verdict { display: inline-block; font: 700 11px system-ui, sans-serif; letter-spacing: 0.06em; color: #fff; border-radius: 4px; padding: 2px 7px; }
-  .verdict.HELD { background: var(--evidence); } .verdict.SHIFTED { background: var(--opinion); } .verdict.CAVED { background: #a8322f; }
-  .turn .verdict { margin-left: 8px; vertical-align: 1px; }
-  @media (max-width: 640px) { .stance-row { grid-template-columns: 1fr; gap: 4px; } }
-  #pastList { max-height: 260px; overflow-y: auto; border-top: 1px solid var(--line); }
-  .past { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); font: 14px/1.4 system-ui, sans-serif; }
-  .past .when { color: var(--muted); white-space: nowrap; font-size: 12.5px; min-width: 110px; }
-  .past .what { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .past .demo-tag { font: 700 10.5px system-ui, sans-serif; letter-spacing: 0.06em; color: #fff; background: var(--accent); border-radius: 4px; padding: 1px 6px; margin-right: 6px; }
-  .past button { padding: 5px 12px; font-size: 13px; }
-  .hidden { display: none; }
-  @media print {
-    * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    body { background: #fff; }
-    .wrap { max-width: none; padding: 0; }
-    #askCard, .stages, #interjectBox, #status, #recorded, #error, button, .note.screen { display: none !important; }
-    #printHead { display: block; }
-    .card, .turn, .crux, .opt { break-inside: avoid; }
-    .crux { break-before: page; }
-  }
-</style>
+<link rel="stylesheet" href="/static/agora.css">
 </head>
-<body>
-<div class="wrap">
-  <header>
-    <h1>AGORA</h1>
-    <p>A council of AI agents that argue before you decide.</p>
-  </header>
+<body data-current="home">
 
-  <div class="stages" id="stages">
-    <div data-s="ask" class="on">Ask</div><div data-s="assemble">Assemble</div><div data-s="argue">Argue</div><div data-s="map">Map</div><div data-s="done">Advise</div>
+<div class="bg-grid"></div>
+<div class="bg-glow"></div>
+<div class="bg-cursor" id="cursorGlow"></div>
+<div class="grain"></div>
+
+<!-- ================= NAV ================= -->
+<header class="nav" id="nav">
+  <a class="brand" href="#/home" data-route="home" aria-label="AGORA home">
+    <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+      <defs>
+        <linearGradient id="bm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#6b6b74"/></linearGradient>
+      </defs>
+      <path d="M16 3 L29 27 H3 Z" fill="none" stroke="url(#bm)" stroke-width="1.6" stroke-linejoin="round"/>
+      <path d="M16 11 L23 24 H9 Z" fill="url(#bm)" opacity="0.9"/>
+    </svg>
+    AGORA
+  </a>
+  <nav class="nav-links" id="navLinks" aria-label="Pages">
+    <span class="nav-indicator" id="navIndicator"></span>
+    <a href="#/home" data-route="home">Home</a>
+    <a href="#/council" data-route="council">Council</a>
+    <a href="#/method" data-route="method">Method</a>
+    <a href="#/archive" data-route="archive">Archive</a>
+  </nav>
+  <div class="nav-actions">
+    <button class="kbd-btn" id="openPalette" aria-label="Open command menu">Jump to <kbd id="kbdHint">Ctrl K</kbd></button>
+    <a class="btn btn-light btn-sm nav-cta magnetic" href="#/council" data-route="council">Convene</a>
+    <button class="burger" id="burger" aria-label="Open menu"><i></i><i></i></button>
   </div>
+</header>
 
-  <div class="card" id="askCard">
-    <h2>Your dilemma</h2>
-    <textarea id="dilemma" placeholder="e.g. I'm a final-year ECE student. Should I take the campus placement or prepare for GATE?"></textarea>
-    <div class="examples">Try:
-      <a data-ex="I'm a final-year ECE student. Should I take the campus placement offer or spend a year preparing for GATE?">Placement or GATE</a>
-      <a data-ex="Should I join an early-stage startup at lower pay or accept an offer from a large service company?">Startup or big company</a>
-      <a data-ex="Should I move to another city for a better job or stay near my family?">Move or stay</a>
-    </div>
-    <h2 style="margin-top:16px">What matters most to you</h2>
-    <div class="sliders" id="sliders"></div>
-    <button id="go">Convene the council</button>
-    <button id="replay" class="ghost hidden">Replay saved demo</button>
-    <div id="pastBox" class="hidden">
-      <h2 style="margin-top:20px">Past debates</h2>
-      <div id="pastList"></div>
-    </div>
+<div class="menu-overlay" id="menuOverlay" aria-hidden="true">
+  <div>
+    <a href="#/home" data-route="home"><small>01</small>Home</a>
+    <a href="#/council" data-route="council"><small>02</small>Council</a>
+    <a href="#/method" data-route="method"><small>03</small>Method</a>
+    <a href="#/archive" data-route="archive"><small>04</small>Archive</a>
   </div>
+  <div class="menu-foot">A council of AI agents that argue before you decide.</div>
+</div>
 
-  <div id="printHead" class="card"><h2>Dilemma</h2><p id="printDilemma"></p><p id="printPriorities" class="note"></p></div>
-  <div id="recorded" class="banner hidden">Recording of a real AGORA run, played back. Nothing is being generated right now.</div>
-  <div id="safety" class="banner hidden"></div>
-  <div id="error" class="banner error hidden"></div>
-
-  <div class="card hidden" id="panelCard"><h2>The council</h2><div class="panel" id="panel"></div></div>
-
-  <div id="debate"></div>
-  <div class="status" id="status"></div>
-
-  <div class="interject hidden" id="interjectBox">
-    <input type="text" id="interjectText" placeholder="Interject: add a fact or push back, the council hears it on the next turn">
-    <button class="ghost" id="interjectBtn">Interject</button>
-  </div>
-
-  <div id="brief" class="hidden">
-    <div class="crux"><h2>The crux: only you can answer</h2><div id="crux"></div></div>
-    <div class="card">
-      <h2>Disagreement map</h2>
-      <div id="mapGraph"></div>
-      <div class="note">A solid circle is a council member holding that side. A dashed circle did not take either side on this question.</div>
-      <h2 style="margin-top:14px">Common ground</h2>
-      <ul id="agree"></ul>
+<div class="palette-scrim" id="paletteScrim">
+  <div class="palette" role="dialog" aria-label="Command menu">
+    <div class="palette-input">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#85858f" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="paletteInput" placeholder="Go to a page, start a debate, replay a run…" autocomplete="off">
+      <kbd>Esc</kbd>
     </div>
-    <div class="card">
-      <h2>How each option fits your priorities</h2>
-      <div id="options"></div>
-      <div class="note screen">Move the sliders above to re-weigh the same debate. AGORA does not pick for you; the scores are the council's estimates.</div>
-    </div>
-    <button id="pdf">Download brief as PDF</button>
-    <button class="ghost" onclick="location.reload()">Ask another dilemma</button>
-    <button class="ghost hidden" id="pin">Save this run as the demo replay</button>
+    <div class="palette-list" id="paletteList"></div>
   </div>
 </div>
 
-<script>
-const PRIORITIES = ["money", "growth", "stability", "wellbeing"];
-const $ = id => document.getElementById(id);
-const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+<main>
+<!-- ================= HOME ================= -->
+<section class="page" data-page="home">
+  <div class="wrap">
+    <div class="hero">
+      <div class="hero-copy">
+        <span class="pill" data-reveal><b>NEW</b> The stance tracker catches agents who cave</span>
+        <h1 class="h-display" data-reveal style="--d:.08s"><span class="chrome-text">Hear the argument</span><br><span class="dim-text">before you decide.</span></h1>
+        <p class="lede" data-reveal style="--d:.16s">AGORA convenes a council of AI experts on your dilemma. They debate live, cross-examine each other and get fact-checked. You get the disagreement, not a verdict.</p>
+        <div class="hero-ctas" data-reveal style="--d:.24s">
+          <a class="btn btn-light magnetic" href="#/council" data-route="council">Convene the council
+            <svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+          <button class="btn btn-dark magnetic" data-action="demo">
+            <svg class="glyph" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>Watch a recorded debate</button>
+        </div>
+        <div class="hero-meta" data-reveal style="--d:.32s">
+          <div><b data-count="4">0</b>model families</div>
+          <div><b>3–6</b>experts per dilemma</div>
+          <div><b data-count="0">0</b>verdicts, ever</div>
+        </div>
+      </div>
+      <div class="scene" id="scene" data-reveal style="--d:.2s" aria-hidden="true">
+        <div class="scene-tilt" id="sceneTilt">
+          <div class="core"></div>
+          <div class="orbit" id="orbit"><div class="orbit-path"></div></div>
+          <div class="shard shard-1"><span class="dot" style="background:var(--assumption)"></span>“I’ll study while working.” <span class="tag ASSUMPTION">Assumption</span></div>
+          <div class="shard shard-2"><span class="dot" style="background:var(--caved)"></span>Devil’s Advocate rebuts Recruiter</div>
+          <div class="shard shard-3"><span class="dot" style="background:var(--held)"></span>4 of 6 held their ground</div>
+          <div class="shard shard-4"><span class="dot" style="background:#fff"></span>Crux: can you give 10 hrs a week?</div>
+        </div>
+      </div>
+    </div>
+  </div>
 
-let ws, panel = [], brief = null, round = 0, liveText = null, replaying = false, interjected = false;
-const turnEls = {};  // "round:agentIndex" -> turn element
+  <div class="marquee" data-reveal>
+    <div class="marquee-track" id="marquee"></div>
+  </div>
 
-// Sliders
-for (const p of PRIORITIES) {
-  const label = el("label");
-  const val = el("span", null, "5");
-  const input = el("input"); input.type = "range"; input.min = 0; input.max = 10; input.value = 5; input.id = "p_" + p;
-  input.oninput = () => { val.textContent = input.value; renderOptions(); };
-  const head = el("div", null, p); head.appendChild(val);
-  label.append(head, input);
-  $("sliders").appendChild(label);
-}
-const weights = () => Object.fromEntries(PRIORITIES.map(p => [p, +$("p_" + p).value]));
+  <section class="block">
+    <div class="wrap">
+      <div class="sec-head" data-reveal>
+        <div class="eyebrow">The council</div>
+        <h2 class="h-section"><span class="chrome-text">Built to disagree,</span><br><span class="dim-text">designed to be audited.</span></h2>
+        <p class="lede">Every part of AGORA exists to stop one confident answer from hiding the trade-offs.</p>
+      </div>
+      <div class="bento">
+        <article class="glass spot tile t-a" data-reveal>
+          <div class="viz">
+            <div class="duel">
+              <div class="bubble">
+                <div class="who"><span class="sigil sigil-xs" style="--hue:#9fb7ff"><span>Α</span></span>Career Counsellor</div>
+                <span class="strike">Take the job and prepare for GATE in the evenings.</span>
+              </div>
+              <div class="vs">VS</div>
+              <div class="bubble rebut">
+                <div class="who"><span class="sigil sigil-xs" style="--hue:#ff9b9b"><span>Δ</span></span>Devil’s Advocate</div>
+                After a 9-hour shift? Name the hours. That plan rests on an assumption.
+              </div>
+            </div>
+          </div>
+          <h3>A Devil’s Advocate that never leaves</h3>
+          <p>One seat is always held by dissent, on a different model from the experts it attacks. Every agent must rebut the strongest opposing claim.</p>
+        </article>
+        <article class="glass spot tile t-b" data-reveal style="--d:.08s">
+          <div class="viz">
+            <div class="tagstack" id="tagstack">
+              <div class="tagrow"><span class="tag EVIDENCE">Evidence</span><span>GATE scores stay valid for three years.</span></div>
+              <div class="tagrow"><span class="tag OPINION">Opinion</span><span>A startup teaches more than a big firm.</span></div>
+              <div class="tagrow"><span class="tag ASSUMPTION">Assumption</span><span>You’ll have energy after work.</span></div>
+            </div>
+          </div>
+          <h3>Every claim, labelled</h3>
+          <p>A fact-checker separates evidence from opinion and assumption.</p>
+        </article>
+        <article class="glass spot tile t-c" data-reveal>
+          <div class="viz">
+            <div class="timeline">
+              <div class="rail"></div>
+              <span class="mark" style="left:6%">today</span>
+              <span class="mark" style="right:6%">+5 years</span>
+              <div class="traveller"><span class="sigil sigil-sm" style="--hue:#c9a3ff"><span>Ω</span></span></div>
+            </div>
+          </div>
+          <h3>Future-You</h3>
+          <p>One agent argues as you, five years on, with the regrets and the gratitude.</p>
+        </article>
+        <article class="glass spot tile t-d" data-reveal style="--d:.08s">
+          <div class="viz">
+            <div class="stancebars">
+              <div class="sbar"><span class="tag HELD">Held</span><div class="track"><div class="fill" style="--w:72%;background:var(--held)"></div></div></div>
+              <div class="sbar"><span class="tag SHIFTED">Shifted</span><div class="track"><div class="fill" style="--w:38%;background:var(--shifted)"></div></div></div>
+              <div class="sbar"><span class="tag CAVED">Caved</span><div class="track"><div class="fill" style="--w:12%;background:var(--caved)"></div></div></div>
+            </div>
+          </div>
+          <h3>Stance tracker</h3>
+          <p>See who held their ground, who was persuaded, and who simply agreed with you.</p>
+        </article>
+        <article class="glass spot tile t-e" data-reveal style="--d:.16s">
+          <div class="viz"><div class="cruxcycle" id="cruxcycle"></div></div>
+          <h3>The crux, not a verdict</h3>
+          <p>The debate ends with the one question only you can answer.</p>
+        </article>
+      </div>
+    </div>
+  </section>
 
-document.querySelectorAll("[data-ex]").forEach(a => a.onclick = () => $("dilemma").value = a.dataset.ex);
+  <section class="block band">
+    <div class="wrap band-grid">
+      <div data-reveal>
+        <div class="eyebrow">By design</div>
+        <h2 class="h-section"><span class="chrome-text">Disagreement</span><br><span class="dim-text">is the feature.</span></h2>
+        <p class="lede">Chatbots lean towards agreeing with whoever is asking. AGORA puts four model families in one room and makes them argue, so the trade-offs you would never ask about come out on their own.</p>
+      </div>
+      <div class="tiles3d" data-reveal style="--d:.1s" aria-hidden="true">
+        <div class="tiles3d-inner" id="tiles3d">
+          <div class="ntile" style="left:4%;top:4%"><span class="sigil"><span>Δ</span></span><b class="chrome-text">2×</b><small>rounds of cross-examination</small></div>
+          <div class="ntile" style="left:46%;top:10%"><span class="sigil"><span>Ω</span></span><b class="chrome-text">+5y</b><small>the view from Future-You</small></div>
+          <div class="ntile" style="left:14%;top:46%"><span class="sigil"><span>Α</span></span><b class="chrome-text">4</b><small>model families in one council</small></div>
+          <div class="ntile" style="left:56%;top:52%"><span class="sigil"><span>Ζ</span></span><b class="chrome-text">0</b><small>decisions made for you</small></div>
+        </div>
+      </div>
+    </div>
+  </section>
 
-function setStage(s) {
-  const shown = s === "factcheck" || s === "stance" ? "argue" : s;
-  const order = ["ask", "assemble", "argue", "map", "done"];
-  const at = order.indexOf(shown);
-  document.querySelectorAll("#stages div").forEach((d, i) => {
-    d.className = i === at ? "on" : i < at ? "past" : "";
-  });
-  const msg = {
-    assemble: "Choosing experts suited to your dilemma…",
-    factcheck: "Fact-checker is labelling the key claims…",
-    stance: "Checking who held their ground and who gave way…",
-    map: "Mapping agreements, splits and the crux…",
-    done: "",
-  };
-  if (s in msg) $("status").textContent = msg[s];
-}
+  <section class="block">
+    <div class="wrap">
+      <div class="sec-head center" data-reveal>
+        <div class="eyebrow">Same question, two answers</div>
+        <h2 class="h-section"><span class="chrome-text">An answer,</span> <span class="dim-text">or the argument?</span></h2>
+      </div>
+      <div style="text-align:center" data-reveal>
+        <div class="switch" id="cmpSwitch">
+          <span class="knob" id="cmpKnob"></span>
+          <button data-pane="bot">A chatbot</button>
+          <button data-pane="agora" class="on">AGORA</button>
+        </div>
+      </div>
+      <div class="glass compare" data-reveal>
+        <div class="compare-stage">
+          <div class="compare-pane off" data-pane="bot">
+            <div class="chatbot-msg">Great question! Both paths have merit. Overall, I’d recommend taking the campus placement for financial stability, and you can always prepare for GATE alongside your job in the evenings.</div>
+            <div class="chatbot-verdict">Verdict: take the placement</div>
+            <p class="compare-note">One fluent voice. The key assumption, studying alongside a full-time job, is offered as advice and never questioned.</p>
+          </div>
+          <div class="compare-pane" data-pane="agora">
+            <div class="agora-rows">
+              <div><h4>Where they agree</h4><p>Preparing for GATE while working full-time is genuinely hard.</p></div>
+              <div><h4>Where they split</h4><p>Career Counsellor and Recruiter back the job. The Academic Advisor and Devil’s Advocate back GATE.</p></div>
+              <div><h4>Flagged</h4><p><span class="tag ASSUMPTION">Assumption</span><br>“I’ll study while working.”</p></div>
+            </div>
+            <div class="agora-crux"><small>The crux</small>Can you realistically give ten focused hours a week to GATE after work?</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
 
-function showError(message) {
-  $("error").textContent = message;
-  $("error").classList.remove("hidden");
-  $("status").textContent = "";
-  $("go").disabled = false;
-}
+  <section class="block">
+    <div class="wrap faq">
+      <div data-reveal>
+        <div class="eyebrow">Questions</div>
+        <h2 class="h-section"><span class="chrome-text">Your questions,</span><br><span class="dim-text">argued out.</span></h2>
+      </div>
+      <div class="faq-list" id="faqList" data-reveal style="--d:.1s"></div>
+    </div>
+  </section>
 
-$("go").onclick = () => {
-  const dilemma = $("dilemma").value.trim();
-  if (!dilemma) return showError("Please enter a dilemma first.");
-  $("error").classList.add("hidden");
-  $("go").disabled = true;
-  $("dilemma").readOnly = true;
-  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
-  ws.onopen = () => ws.send(JSON.stringify({ dilemma, priorities: weights() }));
-  ws.onmessage = e => handle(JSON.parse(e.data));
-  ws.onerror = () => showError("Connection to the AGORA server failed.");
-};
+  <section class="block">
+    <div class="wrap">
+      <div class="glass cta" data-reveal>
+        <div class="eyebrow" style="justify-content:center">Your turn</div>
+        <h2 class="h-section"><span class="chrome-text">Bring a hard decision.</span></h2>
+        <p class="lede" style="margin-left:auto;margin-right:auto">The council is waiting. It will not tell you what to do.</p>
+        <div class="hero-ctas">
+          <a class="btn btn-light magnetic" href="#/council" data-route="council">Convene the council</a>
+          <a class="btn btn-dark magnetic" href="#/method" data-route="method">How it works</a>
+        </div>
+      </div>
+    </div>
+  </section>
+</section>
 
-function sendInterjection() {
-  const text = $("interjectText").value.trim();
-  if (!text || !ws || ws.readyState !== 1) return;
-  ws.send(JSON.stringify({ type: "interject", text }));
-  $("interjectText").value = "";
-  $("status").textContent = "Your interjection will be heard before the next speaker.";
-}
-$("interjectBtn").onclick = sendInterjection;
-$("interjectText").onkeydown = e => { if (e.key === "Enter") sendInterjection(); };
+<!-- ================= COUNCIL ================= -->
+<section class="page" data-page="council">
+  <div class="wrap">
+    <div id="printHead"><h1>AGORA decision brief</h1><p id="printDilemma"></p><p id="printPriorities" class="note"></p></div>
 
-function handle(m) {
-  switch (m.type) {
-    case "safety":
-      if (m.areas.length) {
-        $("safety").textContent = "This looks like a " + m.areas.join(" / ") +
-          " question. AGORA can help you think it through, but please consult a qualified professional before acting.";
-        $("safety").classList.remove("hidden");
-      }
-      break;
-    case "stage": setStage(m.stage); if (m.stage === "done") $("interjectBox").classList.add("hidden"); break;
-    case "panel":
-      panel = m.panel;
-      panel.forEach((a, i) => {
-        const seat = el("div", "seat"); seat.style.setProperty("--col", `var(--c${i % 6})`);
-        seat.append(el("b", null, a.name), el("small", null, a.stance));
-        if (a.model) seat.appendChild(el("small", "model", a.model));
-        $("panel").appendChild(seat);
-      });
-      $("panelCard").classList.remove("hidden");
-      if (!replaying) $("interjectBox").classList.remove("hidden");
-      break;
-    case "round":
-      round = m.round;
-      $("debate").appendChild(el("div", "round", m.round === 1 ? "Round 1 · Opening positions" : `Round ${m.round} · Cross-examination`));
-      break;
-    case "turn_start": {
-      const t = el("div", "turn"); t.style.setProperty("--col", `var(--c${m.agent % 6})`);
-      liveText = el("div", "text live");
-      t.append(el("div", "who", panel[m.agent].name), liveText);
-      $("debate").appendChild(t);
-      turnEls[round + ":" + m.agent] = t;
-      $("status").textContent = panel[m.agent].name + " is speaking…";
-      t.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      break;
-    }
-    case "token": if (liveText) liveText.textContent += m.text; break;
-    case "turn_end": if (liveText) liveText.classList.remove("live"); $("status").textContent = ""; break;
-    case "stances": renderStances(m.stances); break;
-    case "interjection": {
-      interjected = true;
-      const t = el("div", "turn user");
-      t.append(el("div", "who", "You"), el("div", "text", m.text));
-      $("debate").appendChild(t);
-      break;
-    }
-    case "claims":
-      for (const c of m.claims) {
-        const name = (c.speaker || "").toLowerCase();
-        const idx = panel.findIndex(a => a.name.toLowerCase() === name || name.includes(a.name.toLowerCase()));
-        const target = turnEls[m.round + ":" + idx];
-        if (!target) continue;
-        const row = el("div", "claim");
-        row.append(el("span", "tag " + c.label, c.label), document.createTextNode(c.claim + " "), el("i", null, "— " + c.why));
-        target.appendChild(row);
-      }
-      break;
-    case "brief":
-      brief = m.brief;
-      brief.crux_questions.forEach(q => $("crux").appendChild(el("p", null, q.replace(/^[^:?]{1,40}:\s*/, ""))));
-      brief.agreements.forEach(a => $("agree").appendChild(el("li", null, a)));
-      renderMap();
-      $("printDilemma").textContent = $("dilemma").value;
-      renderOptions();
-      $("brief").classList.remove("hidden");
-      if (!replaying) $("pin").classList.remove("hidden");
-      $("brief").scrollIntoView({ behavior: "smooth" });
-      break;
-    case "notice": $("status").textContent = m.message; break;
-    case "error": showError(m.message); break;
-  }
-}
+    <div class="council-head">
+      <div>
+        <div class="eyebrow">The chamber</div>
+        <h1 class="h-section"><span class="chrome-text">Convene the council</span></h1>
+      </div>
+      <button class="btn btn-dark btn-sm magnetic" id="resetBtn">New dilemma</button>
+    </div>
 
-// ---------- Replay of a recorded debate ----------
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-const PAUSE = { token: 40, stage: 500, panel: 900, round: 700, turn_start: 400, turn_end: 500, interjection: 900, claims: 900, brief: 900 };
+    <div class="stagebar" id="stages">
+      <div data-s="ask" class="on">Ask</div><div data-s="assemble">Assemble</div><div data-s="argue">Argue</div><div data-s="map">Map</div><div data-s="done">Advise</div>
+    </div>
 
-fetch("/api/replay").then(r => { if (r.ok) $("replay").classList.remove("hidden"); }).catch(() => {});
+    <div class="glass ask" id="askCard">
+      <div class="ask-grid">
+        <div>
+          <label class="field-label" for="dilemma">Your dilemma</label>
+          <textarea id="dilemma" placeholder="I'm a final-year ECE student. Should I take the campus placement offer or spend a year preparing for GATE?"></textarea>
+          <div class="chips">
+            <button class="chip" data-ex="I'm a final-year ECE student. Should I take the campus placement offer or spend a year preparing for GATE?">Placement or GATE</button>
+            <button class="chip" data-ex="Should I join an early-stage startup at lower pay or accept an offer from a large service company?">Startup or big company</button>
+            <button class="chip" data-ex="Should I move to another city for a better job or stay near my family?">Move or stay</button>
+            <button class="chip" data-ex="Should our college make attendance optional for final-year students?">Campus policy</button>
+          </div>
+        </div>
+        <div>
+          <span class="field-label">What matters most to you</span>
+          <div class="sliders" id="sliders"></div>
+        </div>
+      </div>
+      <div class="ask-actions">
+        <button class="btn btn-light magnetic" id="go">Convene the council
+          <svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+        <button class="btn btn-dark magnetic hidden" id="replay">
+          <svg class="glyph" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>Replay saved demo</button>
+        <span class="ask-hint">Ctrl + Enter to convene</span>
+      </div>
+      <div class="ask-summary">
+        <span class="sigil sigil-sm"><span>?</span></span>
+        <p id="askSummary"></p>
+        <small id="askWeights"></small>
+      </div>
+    </div>
 
-function formatWhen(iso) {
-  const d = new Date(iso);
-  if (isNaN(d)) return iso;
-  return d.toLocaleDateString(undefined, { day: "numeric", month: "short" }) + ", " +
-         d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-}
+    <div id="recorded" class="banner info hidden">Recording of a real AGORA run, played back. Nothing is being generated right now.</div>
+    <div id="safety" class="banner warn hidden"></div>
+    <div id="error" class="banner err hidden"></div>
 
-async function loadPast() {
-  let items = [];
-  try { items = await fetch("/api/replays").then(r => r.ok ? r.json() : []); } catch (e) { return; }
-  if (!items.length) return;
-  const list = $("pastList");
-  list.textContent = "";
-  for (const it of items) {
-    const row = el("div", "past");
-    const what = el("div", "what");
-    if (it.id === "demo") what.appendChild(el("span", "demo-tag", "DEMO"));
-    what.appendChild(document.createTextNode(it.dilemma));
-    what.title = it.dilemma;
-    const btn = el("button", "ghost", "Replay");
-    btn.onclick = () => playReplay(it.id);
-    row.append(el("div", "when", formatWhen(it.saved_at)), what, btn);
-    list.appendChild(row);
-  }
-  $("pastBox").classList.remove("hidden");
-}
-loadPast();
+    <div class="glass chamber hidden" id="chamber">
+      <div class="chamber-top"><h3>The council</h3><small class="mono" style="color:var(--dim)" id="chamberCount"></small></div>
+      <div class="arc" id="arc">
+        <div class="arc-floor"></div>
+        <div class="podium idle" id="podium"><div class="now">Now speaking</div><div class="who"><span id="podiumWho">—</span><span class="wave"><i></i><i></i><i></i><i></i></span></div></div>
+      </div>
+    </div>
 
-$("replay").onclick = () => playReplay("demo");
+    <div class="feed" id="debate"></div>
+    <div class="status" id="status"></div>
 
-async function playReplay(id) {
-  if (replaying || $("go").disabled) return;
-  const resp = await fetch("/api/replays/" + encodeURIComponent(id));
-  if (!resp.ok) return showError("That recorded debate could not be found.");
-  const rec = await resp.json();
-  replaying = true;
-  $("error").classList.add("hidden");
-  $("go").disabled = true;
-  $("replay").disabled = true;
-  $("pastBox").classList.add("hidden");
-  $("dilemma").value = rec.dilemma;
-  $("dilemma").readOnly = true;
-  for (const p of PRIORITIES) {
-    if (rec.priorities && rec.priorities[p] != null) { $("p_" + p).value = rec.priorities[p]; $("p_" + p).oninput(); }
-  }
-  $("recorded").classList.remove("hidden");
-  for (const ev of rec.events) {
-    await sleep(PAUSE[ev.type] || 200);
-    handle(ev);
-  }
-}
+    <div class="brief hidden" id="brief">
+      <div class="glass crux-hero">
+        <div class="eyebrow">The crux · only you can answer</div>
+        <div id="crux"></div>
+      </div>
+      <div class="glass card-pad">
+        <h3 class="card-title">Disagreement map</h3>
+        <div id="mapGraph"></div>
+        <p class="note">A filled tile holds that side. An outlined tile took neither side on this question.</p>
+        <h3 class="card-title" style="margin-top:26px">Common ground</h3>
+        <ul id="agree"></ul>
+      </div>
+      <div class="glass card-pad">
+        <h3 class="card-title">How each option fits your priorities</h3>
+        <div id="options"></div>
+        <p class="note">Move the sliders to re-weigh the same debate. The scores are the council’s estimates; the decision stays yours.</p>
+        <div class="sliders" id="sliders2" style="margin-top:18px"></div>
+      </div>
+      <div class="brief-actions">
+        <button class="btn btn-light magnetic" id="pdf">
+          <svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14"/></svg>Download brief as PDF</button>
+        <button class="btn btn-dark magnetic" id="reset2">Ask another dilemma</button>
+        <button class="btn btn-dark magnetic hidden" id="pin">Save this run as the demo replay</button>
+      </div>
+    </div>
+  </div>
+</section>
 
-$("pin").onclick = async () => {
-  const resp = await fetch("/api/replay/pin", { method: "POST" });
-  $("pin").textContent = resp.ok ? "Saved as the demo replay" : "Could not save this run";
-  $("pin").disabled = true;
-};
+<!-- ================= METHOD ================= -->
+<section class="page" data-page="method">
+  <div class="wrap">
+    <div class="sec-head" data-reveal>
+      <div class="eyebrow">Method</div>
+      <h1 class="h-display" style="font-size:clamp(42px,6vw,76px)"><span class="chrome-text">Five stages,</span><br><span class="dim-text">one honest brief.</span></h1>
+      <p class="lede">Named after the square in Athens where citizens argued before they voted.</p>
+    </div>
+    <div class="steps" id="steps"></div>
 
-// ---------- Stance tracker ----------
-function renderStances(stances) {
-  const count = v => stances.filter(x => x.verdict === v).length;
-  const card = el("div", "card stances");
-  card.appendChild(el("h2", null, "Did the council hold its ground?"));
-  const parts = [`${count("HELD")} of ${stances.length} held their position`];
-  if (count("SHIFTED")) parts.push(`${count("SHIFTED")} changed their mind for a stated reason`);
-  parts.push(count("CAVED") ? `${count("CAVED")} gave way without a reason` : "none gave way without a reason");
-  card.appendChild(el("p", "stance-sum", parts.join(" · ") + (interjected ? ", after your interjection." : ".")));
-  for (const x of stances) {
-    const idx = panel.findIndex(a => a.name === x.agent);
-    const row = el("div", "stance-row");
-    row.style.setProperty("--col", `var(--c${(idx < 0 ? 0 : idx) % 6})`);
-    const path = el("div", "path", x.verdict === "HELD" ? x.final : `${x.opening} → ${x.final}`);
-    path.appendChild(el("i", null, x.reason));
-    const badge = el("div"); badge.appendChild(el("span", "verdict " + x.verdict, x.verdict));
-    row.append(el("div", "who", x.agent), badge, path);
-    card.appendChild(row);
-    const last = turnEls[round + ":" + idx];
-    if (last) last.querySelector(".who").appendChild(el("span", "verdict " + x.verdict, x.verdict));
-  }
-  $("debate").appendChild(card);
-  card.scrollIntoView({ behavior: "smooth", block: "nearest" });
-}
+    <section class="block" style="padding-bottom:40px">
+      <div class="sec-head" data-reveal>
+        <div class="eyebrow">Seating plan</div>
+        <h2 class="h-section"><span class="chrome-text">No two key voices</span><br><span class="dim-text">share a mind.</span></h2>
+        <p class="lede">Each role runs on its own model family. If a model is busy, its seat falls back to a backup, then to a model running on this laptop.</p>
+      </div>
+      <div class="seating" id="seating"></div>
+    </section>
 
-// ---------- Disagreement map (plain SVG, no libraries) ----------
-function svgEl(tag, attrs) {
-  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const k in attrs) e.setAttribute(k, attrs[k]);
-  return e;
-}
+    <section class="block">
+      <div class="sec-head" data-reveal>
+        <div class="eyebrow">Principles</div>
+        <h2 class="h-section"><span class="chrome-text">What AGORA</span> <span class="dim-text">will not do.</span></h2>
+      </div>
+      <div class="principles" id="principles"></div>
+    </section>
+  </div>
+</section>
 
-// A side is {agents: [names], position} in new briefs, or one string in older recordings.
-function readSide(side) {
-  let names = [], position = "";
-  if (typeof side === "string") {
-    const cut = side.indexOf(":");  // older briefs read "Names: what they argue"
-    const head = cut > 0 && cut < 90 ? side.slice(0, cut) : side;
-    position = cut > 0 && cut < 90 ? side.slice(cut + 1).trim() : side;
-    names = [head];
-  } else if (side) {
-    position = side.position || "";
-    names = side.agents || [];
-  }
-  const text = names.join(" | ").toLowerCase();
-  const agents = panel.map((a, i) => text.includes(a.name.toLowerCase()) ? i : -1).filter(i => i >= 0);
-  return { agents, position };
-}
+<!-- ================= ARCHIVE ================= -->
+<section class="page" data-page="archive">
+  <div class="wrap">
+    <div class="sec-head" data-reveal>
+      <div class="eyebrow">Archive</div>
+      <h1 class="h-display" style="font-size:clamp(42px,6vw,76px)"><span class="chrome-text">Every debate,</span><br><span class="dim-text">on the record.</span></h1>
+      <p class="lede">Each finished debate is saved here. Replay any of them without calling a single model.</p>
+    </div>
+    <div class="archive-grid" id="archiveGrid"></div>
+  </div>
+</section>
+</main>
 
-function mapBox(x, y, w, h, cls, label, text) {
-  const fo = svgEl("foreignObject", { x, y, width: w, height: h });
-  const box = el("div", "mapbox " + cls);
-  if (label) box.appendChild(el("b", null, label));
-  box.appendChild(document.createTextNode(text));
-  box.title = text;
-  fo.appendChild(box);
-  return fo;
-}
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-top">
+      <div style="max-width:320px">
+        <a class="brand" href="#/home" data-route="home">AGORA</a>
+        <p style="margin:14px 0 0">A council of AI agents that argue before you decide. Built by Team ONE WAVE for HACK-Z 2026.</p>
+      </div>
+      <div><h5>Pages</h5><a href="#/home" data-route="home">Home</a><a href="#/council" data-route="council">Council</a><a href="#/method" data-route="method">Method</a><a href="#/archive" data-route="archive">Archive</a></div>
+      <div><h5>Team</h5><span style="display:block">Rahul Reddy</span><span style="display:block">Nimit Mishra</span><span style="display:block">Anshuman Katoch</span><span style="display:block">Aadil Majeed</span></div>
+    </div>
+    <div class="wordmark">AGORA</div>
+    <div class="foot-bottom"><span>Never a replacement for professional medical, legal or financial advice.</span><span>Team ONE WAVE · SIT</span></div>
+  </div>
+</footer>
 
-function renderMap() {
-  const W = 800, CH = 350, rows = brief.disagreements.length;
-  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${rows * CH}`, role: "img", "aria-label": "Map of where the council splits" });
-  brief.disagreements.forEach((d, r) => {
-    const top = r * CH;
-    const a = readSide(d.side_a), b = readSide(d.side_b);
-    b.agents = b.agents.filter(i => !a.agents.includes(i));
-    const neither = panel.map((_, i) => i).filter(i => !a.agents.includes(i) && !b.agents.includes(i));
+<div class="dock" id="interjectBox">
+  <input type="text" id="interjectText" placeholder="Interject: add a fact or push back. The council hears it next turn." autocomplete="off">
+  <button class="btn btn-light btn-sm" id="interjectBtn">Interject</button>
+</div>
+<button class="btn btn-dark btn-sm jump" id="jumpLive">Follow live ↓</button>
 
-    // issue -> each side
-    for (const cx of [195, 605]) {
-      svg.appendChild(svgEl("path", { d: `M400 ${top + 66} C400 ${top + 90}, ${cx} ${top + 76}, ${cx} ${top + 104}`, fill: "none", stroke: "#b9ad98", "stroke-width": 2 }));
-    }
-    svg.appendChild(mapBox(230, top + 8, 340, 58, "issue", null, d.issue));
-    svg.appendChild(mapBox(20, top + 104, 350, 128, "side", "Side A", a.position));
-    svg.appendChild(mapBox(430, top + 104, 350, 128, "side", "Side B", b.position));
-    const vs = svgEl("text", { x: 400, y: top + 174, "text-anchor": "middle", "font-family": "system-ui, sans-serif", "font-size": 13, "font-weight": 700, fill: "#766e62" });
-    vs.textContent = "vs";
-    svg.appendChild(vs);
-
-    // agents, linked to the side they hold
-    const place = (list, cx, linked) => list.forEach((idx, n) => {
-      const x = cx + (n - (list.length - 1) / 2) * 110, y = top + 286;
-      const col = `var(--c${idx % 6})`;
-      if (linked) svg.appendChild(svgEl("line", { x1: x, y1: y - 18, x2: cx + (x - cx) * 0.5, y2: top + 232, style: `stroke:${col}`, "stroke-width": 2.5 }));
-      const dot = svgEl("circle", { cx: x, cy: y, r: 18, style: linked ? `fill:${col}` : `fill:#fff;stroke:${col}`, "stroke-width": 2, "stroke-dasharray": linked ? "" : "4 3" });
-      const ini = svgEl("text", { x, y: y + 4.5, "text-anchor": "middle", "font-family": "system-ui, sans-serif", "font-size": 12, "font-weight": 700, style: linked ? "fill:#fff" : `fill:${col}` });
-      ini.textContent = panel[idx].name.split(/[\s-]+/).map(w => w[0]).join("").slice(0, 2).toUpperCase();
-      const name = svgEl("text", { x, y: y + 36, "text-anchor": "middle", "font-family": "system-ui, sans-serif", "font-size": 11.5, style: `fill:${col}` });
-      name.textContent = panel[idx].name;
-      svg.append(dot, ini, name);
-    });
-    place(a.agents, 195, true);
-    place(b.agents, 605, true);
-    place(neither, 400, false);
-  });
-  $("mapGraph").replaceChildren(svg);
-}
-
-$("pdf").onclick = () => {
-  const w = weights();
-  $("printPriorities").textContent = "Priorities: " + PRIORITIES.map(p => `${p} ${w[p]}/10`).join(", ");
-  window.print();
-};
-
-function renderOptions() {
-  if (!brief) return;
-  const w = weights();
-  const total = PRIORITIES.reduce((s, p) => s + w[p], 0) || 1;
-  const box = $("options");
-  box.textContent = "";
-  brief.options
-    .map(o => ({ ...o, fit: PRIORITIES.reduce((s, p) => s + (o.scores[p] || 0) * w[p], 0) / total }))
-    .sort((a, b) => b.fit - a.fit)
-    .forEach(o => {
-      const d = el("div", "opt"), row = el("div", "row"), bar = el("div", "bar"), fill = el("div");
-      row.append(el("span", null, o.name), el("span", null, o.fit.toFixed(1) + " / 10"));
-      fill.style.width = (o.fit * 10) + "%";
-      bar.appendChild(fill);
-      d.append(row, bar, el("small", null, "Biggest risk: " + o.risk));
-      box.appendChild(d);
-    });
-}
-</script>
+<script src="/static/agora.js"></script>
 </body>
 </html>

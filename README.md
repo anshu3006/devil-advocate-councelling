@@ -9,7 +9,7 @@ Built by Team ONE WAVE for HACK-Z 2026.
 ## How it works
 
 1. **Ask:** describe your dilemma and set priority sliders (money, growth, stability, wellbeing). Medical, legal and financial questions show a "consult a professional" notice.
-2. **Assemble:** AGORA picks experts suited to the dilemma, plus a mandatory Devil's Advocate and a Future-You who argues as you in five years.
+2. **Assemble:** AGORA picks 2 to 5 domain experts suited to the dilemma (more for dilemmas involving money, family, health or several stakeholders). With the mandatory Devil's Advocate that makes a panel of 3 to 6, plus a Future-You who argues as you in five years.
 3. **Argue:** two rounds, streamed live. In round 2 every agent must rebut the strongest opposing claim. You can interject at any time.
 4. **Check:** a fact-checker labels each agent's key claim as EVIDENCE, OPINION or ASSUMPTION. A stance tracker then reports whether each agent HELD its position, SHIFTED for a stated reason, or CAVED without one.
 5. **Map and advise:** a disagreement map shows who stands on each side of each split, the crux questions, and option scores re-weighted live by your sliders. The brief can be saved as a PDF.
@@ -20,12 +20,14 @@ Each role runs on its own model, so the adversary never shares a model with the 
 
 | Role | Model |
 |---|---|
-| Expert 1, Future-You, decision brief | Gemini |
-| Expert 2, fact-checker, stance tracker | GPT-OSS 120B on Groq |
+| Expert 1, Future-You, decision brief | Gemini 3.5 Flash-Lite |
+| Other experts, picking the panel, fact-checker, stance tracker | GPT-OSS 120B on Groq (backup GPT-OSS 20B) |
 | Devil's Advocate | NVIDIA Nemotron Ultra on OpenRouter |
-| Picking the panel | Local Qwen via Ollama |
+| Fallback for every role | Local Qwen via Ollama |
 
-If a cloud key is missing or a call fails, that role falls back to the local model, so AGORA also runs fully offline (more slowly).
+If a model is rate-limited, stalls for 15 seconds or is unavailable, AGORA tries that provider's backup model, then Groq as a rescue, then the local model, so it also runs fully offline (more slowly). A failed model is skipped for five minutes.
+
+Free tiers are small: on our key, Gemini 3.5 Flash allowed 20 requests a day, about four debates; the backup model has its own quota.
 
 ## Setup
 
@@ -61,16 +63,18 @@ All optional, in `.env`:
 | Setting | Purpose |
 |---|---|
 | `GEMINI_MODEL`, `GROQ_MODEL`, `OPENROUTER_MODEL` | Model ID for each provider |
-| `AGORA_ROUTE_<ROLE>=gemini\|groq\|openrouter\|ollama` | Move a role to another provider. Roles: `assemble`, `expert0`, `expert1`, `devil`, `future`, `factcheck`, `stance`, `brief` |
+| `GEMINI_BACKUP_MODELS`, `GROQ_BACKUP_MODELS` | Comma-separated backup model IDs |
+| `AGORA_ROUTE_<ROLE>=gemini\|groq\|openrouter\|ollama` | Move a role to another provider. Roles: `assemble`, `expert0` to `expert4`, `devil`, `future`, `factcheck`, `stance`, `brief` |
 | `AGORA_MODEL` | Local Ollama model (default `qwen3.5:4b`) |
-| `AGORA_EXPERTS`, `AGORA_ROUNDS` | Number of domain experts (default 2) and debate rounds (default 2) |
+| `AGORA_EXPERTS_MIN`, `AGORA_EXPERTS_MAX` | Range of domain experts per dilemma (default 2 to 5) |
+| `AGORA_ROUNDS` | Debate rounds (default 2) |
 
 ## Demo replay
 
-Every finished debate is saved to `replays/latest.json`. Click **Save this run as the demo replay** under a brief to keep it; **Replay saved demo** then plays it back without calling any model.
+Every debate is saved to `replays/history/` and listed on the Archive page; unfinished ones are marked partial. Click **Save this run as the demo replay** under a brief to keep it; **Replay saved demo** then plays it back without calling any model.
 
 ## Files
 
 - `server.py`: FastAPI backend, model routing and the debate engine (WebSocket at `/ws`)
-- `static/index.html`: the whole front end, with no build step
+- `static/index.html`, `static/agora.css`, `static/agora.js`: the front end (Home, Council, Method and Archive pages), with no build step
 - `replays/demo.json`: the saved demo debate
