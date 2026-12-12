@@ -588,6 +588,21 @@ import threading
 
 LIBRARY_PATH = Path(__file__).parent / "knowledge_db"
 LIBRARY_MATCH = float(os.environ.get("AGORA_LIBRARY_MATCH", "0.45"))  # cosine distance; lower is closer
+LIBRARY_MAX_AGE_DAYS = float(os.environ.get("AGORA_LIBRARY_MAX_AGE_DAYS", "30"))  # older passages are not trusted
+
+# Claims about money, rates, dates or "now" change over time: they always go to a live search.
+TIME_SENSITIVE = re.compile(
+    r"(₹|rs\.?\s?\d|\$\s?\d|€|£|\d\s?%|\bper\s?cent\b|\b\d+(\.\d+)?\s?(lpa|lakh|lakhs|crore|crores|k|million|billion)\b"
+    r"|\b(19|20)\d{2}\b"
+    r"|\b(current|currently|this year|last year|next year|latest|recent|recently|nowadays|today|right now|as of"
+    r"|cut-?offs?|fees?|tuition|salar(y|ies)|packages?|ctc|stipends?|wages?|pay scale|deadlines?|last date"
+    r"|interest rates?|rates?|rank(s|ing|ings)?|vacanc(y|ies)|openings|hiring|layoffs?|inflation|price[sd]?|costs?)\b)",
+    re.IGNORECASE,
+)
+
+
+def is_time_sensitive(claim_text):
+    return bool(TIME_SENSITIVE.search(claim_text or ""))
 _library = {"col": None, "ready": False, "failed": False}
 _library_lock = threading.Lock()
 
@@ -637,30 +652,45 @@ def _library_save(sources, via):
         for k, chunk in enumerate(_chunks(src.get("text", ""))):
             ids.append(hashlib.sha1(f"{src.get('url')}|{k}|{chunk[:80]}".encode()).hexdigest())
             docs.append(chunk)
-            metas.append({"title": src.get("title", ""), "url": src.get("url", ""), "via": via, "saved_at": now})
+            metas.append({"title": src.get("title", ""), "url": src.get("url", ""), "via": via, "saved_at": now,
+                          "saved_ts": datetime.now().timestamp()})
     if ids:
         col.upsert(ids=ids, documents=docs, metadatas=metas)
 
 
-def _library_lookup(claim_text, n=3):
+def _passage_age_days(meta):
+    ts = meta.get("saved_ts")
+    if ts is None:  # passages saved before timestamps were added
+        try:
+            ts = datetime.fromisoformat(meta.get("saved_at", "")).timestamp()
+        except ValueError:
+            return float("inf")
+    return (datetime.now().timestamp() - float(ts)) / 86400
+
+
+def _library_lookup(claim_text, n=3, max_age_days=None):
     if not _library["ready"]:
         return []  # still loading: use live search this time
+    max_age = LIBRARY_MAX_AGE_DAYS if max_age_days is None else max_age_days
     col = _library["col"]
     if col.count() == 0:
         return []
     res = col.query(query_texts=[claim_text], n_results=min(n * 2, col.count()))
     found, seen = [], set()
     for doc, meta, dist in zip(res["documents"][0], res["metadatas"][0], res["distances"][0]):
-        if dist > LIBRARY_MATCH or meta.get("url") in seen:
-            continue
+        if dist > LIBRARY_MATCH or meta.get("url") in seen or _passage_age_days(meta) > max_age:
+            continue  # not relevant enough, already listed, or too old to trust
         seen.add(meta.get("url"))
-        found.append({"title": meta.get("title", ""), "url": meta.get("url", ""), "text": doc, "distance": round(dist, 3)})
+        found.append({"title": meta.get("title", ""), "url": meta.get("url", ""), "text": doc,
+                      "distance": round(dist, 3), "saved_at": meta.get("saved_at", "")})
         if len(found) == n:
             break
     return found
 
 
 async def library_search(claim_text):
+    if is_time_sensitive(claim_text):
+        return []  # facts that change over time are always checked live
     try:
         return await asyncio.wait_for(asyncio.to_thread(_library_lookup, claim_text), timeout=5)
     except Exception as exc:
@@ -725,8 +755,11 @@ async def check_claim(client, claim):
         verdict = data.get("verdict", "UNVERIFIED")
         idx = int(data.get("source") or 0)
         if verdict != "UNVERIFIED" and 1 <= idx <= len(sources):
-            return {"verdict": verdict, "note": data.get("note", ""), "via": via,
-                    "source": {"title": sources[idx - 1]["title"], "url": sources[idx - 1]["url"]}}
+            result = {"verdict": verdict, "note": data.get("note", ""), "via": via,
+                      "source": {"title": sources[idx - 1]["title"], "url": sources[idx - 1]["url"]}}
+            if via == "library":
+                result["saved_at"] = sources[idx - 1].get("saved_at", "")
+            return result
         last_note = data.get("note") or last_note
     return {"verdict": "UNVERIFIED", "note": last_note}
 

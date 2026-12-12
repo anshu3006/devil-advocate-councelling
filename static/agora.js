@@ -715,6 +715,11 @@ function handle(m) {
   }
 }
 
+const savedOn = iso => {
+  const d = new Date(iso);
+  return isNaN(d) ? "" : ", saved " + d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+};
+
 /* Source verdict under an EVIDENCE claim */
 function addCheck(row, check) {
   const labels = { SUPPORTED: "Source agrees", CONTRADICTED: "Source disagrees", UNVERIFIED: "No supporting source" };
@@ -722,7 +727,7 @@ function addCheck(row, check) {
   line.appendChild(el("span", "check-verdict", labels[check.verdict] || labels.UNVERIFIED));
   if (check.note) line.appendChild(el("span", "check-note", check.note));
   if (check.source && /^https:\/\//.test(check.source.url || "")) {
-    const a = el("a", "check-link", (check.source.title || "Source") + (check.via === "web" ? " · web" : check.via === "library" ? " · saved library" : check.via ? " · " + check.via : ""));
+    const a = el("a", "check-link", (check.source.title || "Source") + (check.via === "web" ? " · web" : check.via === "library" ? " · saved library" + savedOn(check.saved_at) : check.via ? " · " + check.via : ""));
     a.href = check.source.url; a.target = "_blank"; a.rel = "noopener noreferrer";
     line.appendChild(a);
   }
