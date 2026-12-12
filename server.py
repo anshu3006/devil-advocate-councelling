@@ -40,15 +40,15 @@ PROVIDERS = {
         "label": "Gemini",
         "base": "https://generativelanguage.googleapis.com/v1beta/openai",
         "key": os.environ.get("GEMINI_API_KEY", ""),
-        "model": os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"),
+        "model": os.environ.get("GEMINI_MODEL", "gemini-3.5-flash"),
         "extra": {"reasoning_effort": "low"},
     },
     "groq": {
-        "label": "Llama (Groq)",
+        "label": "Groq",
         "base": "https://api.groq.com/openai/v1",
         "key": os.environ.get("GROQ_API_KEY", ""),
-        "model": os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"),
-        "extra": {},
+        "model": os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"),
+        "extra": {"reasoning_effort": "low"},
     },
 }
 
@@ -60,7 +60,7 @@ ROUTES = {
     "expert1": "groq",
     "devil": "groq",
     "future": "gemini",
-    "factcheck": "gemini",
+    "factcheck": "groq",
     "brief": "gemini",
 }
 for _step in ROUTES:
@@ -75,7 +75,11 @@ def provider_for(step):
 
 def model_label(step):
     provider = provider_for(step)
-    return provider["label"] if provider else f"Local {MODEL.split(':')[0]}"
+    if not provider:
+        return f"Local {MODEL.split(':')[0]}"
+    if provider["label"] == "Gemini":
+        return "Gemini"
+    return f"{provider['model'].split('/')[-1]} ({provider['label']})"
 
 EXPERTS = int(os.environ.get("AGORA_EXPERTS", "2"))  # plus Devil's Advocate and Future-You
 ROUNDS = int(os.environ.get("AGORA_ROUNDS", "2"))
@@ -220,6 +224,9 @@ async def cloud_json(client, provider, system, user, schema, max_tokens):
     body["response_format"] = {"type": "json_object"}
     headers = {"Authorization": f"Bearer {provider['key']}"}
     resp = await client.post(f"{provider['base']}/chat/completions", json=body, headers=headers)
+    if resp.status_code == 429:  # per-minute limit: wait once, then try again
+        await asyncio.sleep(20)
+        resp = await client.post(f"{provider['base']}/chat/completions", json=body, headers=headers)
     if resp.status_code >= 400:
         raise RuntimeError(f"{provider['label']} returned {resp.status_code}: {resp.text[:300]}")
     return json.loads(resp.json()["choices"][0]["message"]["content"])
