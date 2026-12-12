@@ -112,6 +112,46 @@ window.addEventListener("scroll", () => {
 }, { passive: true });
 
 /* =========================================================
+   Dark / light theme, revealed as a circle from the switch
+   ========================================================= */
+const currentTheme = () => document.documentElement.dataset.theme === "light" ? "light" : "dark";
+function syncThemeLabels() {
+  const next = currentTheme() === "light" ? "Dark mode" : "Light mode";
+  $("themeLabel").textContent = next;
+  $("themeBtn").setAttribute("aria-label", "Switch to " + next.toLowerCase());
+}
+function setTheme(theme, x, y) {
+  const apply = () => {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem("agora-theme", theme); } catch (e) {}
+    syncThemeLabels();
+  };
+  if (!document.startViewTransition || reduceMotion) { apply(); return; }
+  const root = document.documentElement;
+  root.classList.add("theme-vt");
+  const vt = document.startViewTransition(apply);
+  vt.ready.then(() => {
+    const r = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+    root.animate({ clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${r}px at ${x}px ${y}px)`] },
+      { duration: 700, easing: "cubic-bezier(0.65, 0, 0.35, 1)", pseudoElement: "::view-transition-new(root)" });
+  }).catch(() => {});
+  vt.finished.catch(() => {}).finally(() => root.classList.remove("theme-vt"));
+}
+function toggleTheme(e) {
+  const b = (e && e.currentTarget && e.currentTarget.getBoundingClientRect) ? e.currentTarget.getBoundingClientRect() : null;
+  const x = b ? b.left + b.width / 2 : innerWidth - 60, y = b ? b.top + b.height / 2 : 40;
+  setTheme(currentTheme() === "light" ? "dark" : "light", x, y);
+}
+$("themeBtn").addEventListener("click", toggleTheme);
+$("themeBtnMobile").addEventListener("click", toggleTheme);
+syncThemeLabels();
+// Follow the system setting, unless the user has picked a theme here
+matchMedia("(prefers-color-scheme: light)").addEventListener("change", ev => {
+  let saved = null; try { saved = localStorage.getItem("agora-theme"); } catch (e) {}
+  if (!saved) { document.documentElement.dataset.theme = ev.matches ? "light" : "dark"; syncThemeLabels(); }
+});
+
+/* =========================================================
    Command palette (Ctrl/Cmd + K)
    ========================================================= */
 $("kbdHint").textContent = isMac ? "⌘ K" : "Ctrl K";
@@ -123,6 +163,7 @@ function paletteItems() {
     { group: "Pages", label: "Method", hint: "03", icon: ICON.page, run: () => navigate("method") },
     { group: "Pages", label: "Archive", hint: "04", icon: ICON.page, run: () => navigate("archive") },
     { group: "Actions", label: "Replay the saved demo", hint: "no models", icon: ICON.play, run: () => startReplayFromAnywhere("demo") },
+    { group: "Actions", label: currentTheme() === "light" ? "Switch to dark mode" : "Switch to light mode", hint: "theme", icon: ICON.page, run: () => setTheme(currentTheme() === "light" ? "dark" : "light", innerWidth / 2, innerHeight / 3) },
     ...EXAMPLES.map(x => ({ group: "Start a debate", label: x.label, hint: "fills the dilemma", icon: ICON.bolt, run: () => { navigate("council"); if (!busy()) { $("dilemma").value = x.text; setTimeout(() => $("dilemma").focus(), 300); } } })),
   ];
 }
@@ -322,7 +363,7 @@ if (finePointer && !reduceMotion) {
     ["Isn’t this just ChatGPT with roles?", "ChatGPT can perform a debate: one model writes every character and knows how it ends. AGORA runs one. Each agent is a separate call on its own model family, the Devil’s Advocate can’t be talked out of its role, and the result is a disagreement map and a crux, not a verdict."],
     ["Does AGORA tell me what to do?", "No. It shows where experts agree, where they truly split, and the one or two questions only you can answer. The decision stays yours."],
     ["What stops the agents just agreeing with me?", "Agents are told never to change position because you want them to, only when an argument convinces them. After the debate, the stance tracker shows who held, who was persuaded and who caved."],
-    ["Can I trust the fact-checker?", "It labels each key claim as evidence, opinion or assumption, and treats invented anecdotes or unsourced numbers as assumptions. Every evidence claim is then searched on Wikipedia and marked as supported, contradicted or unverified, with a link to the source."],
+    ["Can I trust the fact-checker?", "It labels each key claim as evidence, opinion or assumption, and treats invented anecdotes or unsourced numbers as assumptions. Every evidence claim is then checked against AGORA’s saved source library, the web and Wikipedia, and marked as supported, contradicted or unverified, with a link to the source."],
     ["What about medical, legal or money questions?", "AGORA flags them and asks you to consult a qualified professional. It can help you think the question through, never replace that advice."],
   ];
   const list = $("faqList");
@@ -372,7 +413,7 @@ if (finePointer && !reduceMotion) {
       ["EVIDENCE", "OPINION", "ASSUMPTION", "HELD", "CAVED"].forEach(t => v.appendChild(el("span", "tag " + t, t[0] + t.slice(1).toLowerCase())));
     } else {
       const p = el("p", null, "Can you give ten focused hours a week to study?");
-      p.style.cssText = "margin:0;font-size:18px;font-weight:600;letter-spacing:-.01em;color:#fff;text-align:center";
+      p.style.cssText = "margin:0;font-size:18px;font-weight:600;letter-spacing:-.01em;color:var(--ink);text-align:center";
       v.appendChild(p);
     }
     s.append(num, body, v); wrap.appendChild(s);
@@ -397,7 +438,7 @@ if (finePointer && !reduceMotion) {
   ];
   pr.forEach(([svg, h, p], i) => {
     const c = el("article", "glass spot principle"); c.setAttribute("data-reveal", ""); c.style.setProperty("--d", (i * 0.06) + "s");
-    const ic = el("div", "line-ico"); ic.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${svg}</svg>`;
+    const ic = el("div", "line-ico"); ic.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${svg}</svg>`;
     c.append(ic, el("h4", null, h), el("p", null, p));
     $("principles").appendChild(c);
   });
@@ -681,7 +722,7 @@ function addCheck(row, check) {
   line.appendChild(el("span", "check-verdict", labels[check.verdict] || labels.UNVERIFIED));
   if (check.note) line.appendChild(el("span", "check-note", check.note));
   if (check.source && /^https:\/\//.test(check.source.url || "")) {
-    const a = el("a", "check-link", (check.source.title || "Source") + (check.via === "web" ? " · web" : check.via ? " · " + check.via : ""));
+    const a = el("a", "check-link", (check.source.title || "Source") + (check.via === "web" ? " · web" : check.via === "library" ? " · saved library" : check.via ? " · " + check.via : ""));
     a.href = check.source.url; a.target = "_blank"; a.rel = "noopener noreferrer";
     line.appendChild(a);
   }
@@ -754,11 +795,11 @@ function renderMap() {
     const a = readSide(d.side_a), b = readSide(d.side_b);
     b.agents = b.agents.filter(i => !a.agents.includes(i));
     const neither = panel.map((_, i) => i).filter(i => !a.agents.includes(i) && !b.agents.includes(i));
-    for (const cx of [195, 605]) svg.appendChild(svgEl("path", { d: `M400 ${top + 66} C400 ${top + 92}, ${cx} ${top + 78}, ${cx} ${top + 104}`, fill: "none", stroke: "rgba(255,255,255,0.25)", "stroke-width": 1.5 }));
+    for (const cx of [195, 605]) svg.appendChild(svgEl("path", { d: `M400 ${top + 66} C400 ${top + 92}, ${cx} ${top + 78}, ${cx} ${top + 104}`, fill: "none", style: "stroke: rgb(var(--fg) / 0.25)", "stroke-width": 1.5 }));
     svg.appendChild(mapBox(220, top + 6, 360, 60, "issue", null, d.issue));
     svg.appendChild(mapBox(20, top + 104, 350, 128, "side", "Side A", a.position));
     svg.appendChild(mapBox(430, top + 104, 350, 128, "side", "Side B", b.position));
-    const vs = svgEl("text", { x: 400, y: top + 174, "text-anchor": "middle", "font-family": "ui-monospace, monospace", "font-size": 12, "font-weight": 700, fill: "rgba(255,255,255,0.35)" });
+    const vs = svgEl("text", { x: 400, y: top + 174, "text-anchor": "middle", "font-family": "ui-monospace, monospace", "font-size": 12, "font-weight": 700, style: "fill: rgb(var(--fg) / 0.35)" });
     vs.textContent = "VS"; svg.appendChild(vs);
     const row = [...a.agents.map(i => [i, "a"]), ...neither.map(i => [i, null]), ...b.agents.map(i => [i, "b"])];
     const slot = 720 / Math.max(row.length, 1), stagger = slot < 115;
@@ -772,7 +813,7 @@ function renderMap() {
       svg.appendChild(svgEl("rect", { x: x - 22, y: y - 22, width: 44, height: 44, rx: 13, fill: linked ? "url(#tileg)" : "transparent", stroke: linked ? "rgba(255,255,255,0.3)" : ag.hue, "stroke-width": linked ? 1 : 1.4, "stroke-dasharray": linked ? "" : "4 3" }));
       const t = svgEl("text", { x, y: y + 7, "text-anchor": "middle", "font-family": "Cambria, Georgia, serif", "font-size": 20, "font-weight": 600, fill: ag.hue });
       t.textContent = ag.sigil;
-      const name = svgEl("text", { x, y: y + (stagger && n % 2 ? 58 : 40), "text-anchor": "middle", "font-family": "system-ui, sans-serif", "font-size": 11.5, fill: "rgba(255,255,255,0.75)" });
+      const name = svgEl("text", { x, y: y + (stagger && n % 2 ? 58 : 40), "text-anchor": "middle", "font-family": "system-ui, sans-serif", "font-size": 11.5, style: "fill: var(--ink-2)" });
       name.textContent = ag.name;
       svg.append(t, name);
     });

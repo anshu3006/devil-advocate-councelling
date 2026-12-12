@@ -2,3 +2,4 @@ replays/latest.json
 .env
 __pycache__/
 replays/history/
+knowledge_db/

@@ -581,6 +581,106 @@ async def wiki_search(client, query, topic=""):
     return sources[:3]
 
 
+# ---------- Source library (ChromaDB): every source found is remembered and checked first next time ----------
+
+import hashlib
+import threading
+
+LIBRARY_PATH = Path(__file__).parent / "knowledge_db"
+LIBRARY_MATCH = float(os.environ.get("AGORA_LIBRARY_MATCH", "0.45"))  # cosine distance; lower is closer
+_library = {"col": None, "ready": False, "failed": False}
+_library_lock = threading.Lock()
+
+
+def _library_open():
+    """Open (or create) the source library. Returns None if ChromaDB is unavailable."""
+    with _library_lock:
+        if _library["col"] is not None or _library["failed"]:
+            return _library["col"]
+        try:
+            import chromadb
+            client = chromadb.PersistentClient(path=str(LIBRARY_PATH))
+            _library["col"] = client.get_or_create_collection("agora_sources", metadata={"hnsw:space": "cosine"})
+            _library["col"].query(query_texts=["warm up"], n_results=1)  # loads the embedding model
+            _library["ready"] = True
+        except Exception as exc:
+            _library["failed"] = True
+            print(f"[agora] source library unavailable ({type(exc).__name__} {str(exc)[:120]})", flush=True)
+        return _library["col"]
+
+
+# Load the library and its embedding model in the background, so the first debate is not slowed down.
+threading.Thread(target=_library_open, daemon=True).start()
+
+
+def _chunks(text, size=700):
+    """Split long article text into passages, so a match points at the relevant part."""
+    text = " ".join(text.split())
+    if len(text) <= size:
+        return [text] if text else []
+    out, start = [], 0
+    while start < len(text):
+        end = text.rfind(". ", start, start + size)
+        end = end + 1 if end > start + size // 2 else start + size
+        out.append(text[start:end].strip())
+        start = end
+    return [c for c in out if len(c) > 40]
+
+
+def _library_save(sources, via):
+    col = _library_open()
+    if col is None:
+        return
+    ids, docs, metas = [], [], []
+    now = datetime.now().isoformat(timespec="minutes")
+    for src in sources:
+        for k, chunk in enumerate(_chunks(src.get("text", ""))):
+            ids.append(hashlib.sha1(f"{src.get('url')}|{k}|{chunk[:80]}".encode()).hexdigest())
+            docs.append(chunk)
+            metas.append({"title": src.get("title", ""), "url": src.get("url", ""), "via": via, "saved_at": now})
+    if ids:
+        col.upsert(ids=ids, documents=docs, metadatas=metas)
+
+
+def _library_lookup(claim_text, n=3):
+    if not _library["ready"]:
+        return []  # still loading: use live search this time
+    col = _library["col"]
+    if col.count() == 0:
+        return []
+    res = col.query(query_texts=[claim_text], n_results=min(n * 2, col.count()))
+    found, seen = [], set()
+    for doc, meta, dist in zip(res["documents"][0], res["metadatas"][0], res["distances"][0]):
+        if dist > LIBRARY_MATCH or meta.get("url") in seen:
+            continue
+        seen.add(meta.get("url"))
+        found.append({"title": meta.get("title", ""), "url": meta.get("url", ""), "text": doc, "distance": round(dist, 3)})
+        if len(found) == n:
+            break
+    return found
+
+
+async def library_search(claim_text):
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(_library_lookup, claim_text), timeout=5)
+    except Exception as exc:
+        print(f"[agora] library lookup skipped ({type(exc).__name__})", flush=True)
+        return []
+
+
+async def library_save(sources, via):
+    try:
+        await asyncio.wait_for(asyncio.to_thread(_library_save, sources, via), timeout=10)
+    except Exception as exc:
+        print(f"[agora] library save skipped ({type(exc).__name__} {str(exc)[:80]})", flush=True)
+
+
+@app.get("/api/library")
+async def library_stats():
+    col = _library_open() if _library["ready"] else None
+    return {"ready": _library["ready"], "passages": col.count() if col is not None else 0}
+
+
 async def judge_claim(client, claim_text, sources):
     """Ask a model whether the numbered sources support, contradict or say nothing about the claim."""
     listing = "\n\n".join(f"[{i + 1}] {s['title']}: {s['text']}" for i, s in enumerate(sources))
@@ -603,9 +703,10 @@ async def judge_claim(client, claim_text, sources):
 
 
 async def check_claim(client, claim):
-    """Check one EVIDENCE claim: the web via Tavily first, then Wikipedia as the backup."""
+    """Check one EVIDENCE claim: the saved source library first, then the web via Tavily, then Wikipedia."""
     text = claim["claim"]
     searches = [
+        ("library", lambda: library_search(text)),
         ("web", lambda: tavily_search(client, text)),
         ("Wikipedia", lambda: wiki_search(client, search_query(text), (claim.get("topic") or "").strip())),
     ]
@@ -618,6 +719,8 @@ async def check_claim(client, claim):
             continue
         if not sources:
             continue
+        if via != "library":
+            await library_save(sources, via)  # remember every source found, whatever the verdict
         data = await judge_claim(client, text, sources)
         verdict = data.get("verdict", "UNVERIFIED")
         idx = int(data.get("source") or 0)
