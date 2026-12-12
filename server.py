@@ -77,6 +77,7 @@ ROUTES = {
     "future": "gemini",
     "factcheck": "groq",
     "stance": "groq",
+    "sources": "groq",
     "brief": "gemini",
 }
 for _step in ROUTES:
@@ -489,8 +490,9 @@ async def tag_claims(client, round_turns):
                         "claim": {"type": "string"},
                         "label": {"type": "string", "enum": ["EVIDENCE", "OPINION", "ASSUMPTION"]},
                         "why": {"type": "string"},
+                        "topic": {"type": "string"},
                     },
-                    "required": ["speaker", "claim", "label", "why"],
+                    "required": ["speaker", "claim", "label", "why", "topic"],
                 },
             }
         },
@@ -502,7 +504,9 @@ async def tag_claims(client, round_turns):
         "ASSUMPTION = something taken for granted that may not be true for this person. "
         "The speakers are AI agents: a personal anecdote, people they claim to know, or a statistic with no source "
         "is never EVIDENCE; label it ASSUMPTION and say it is unverified. "
-        "why = one short sentence justifying the label. Use each speaker's name exactly as written."
+        "why = one short sentence justifying the label. Use each speaker's name exactly as written. "
+        "topic = for an EVIDENCE claim, the main subject as an encyclopedia article title, e.g. "
+        "'Graduate Aptitude Test in Engineering' or 'Public sector undertakings in India'; empty otherwise."
     )
     data = await chat_json(client, "factcheck", system, transcript_text(round_turns), schema, max_tokens=500)
     return data["claims"]
@@ -517,6 +521,132 @@ def rounds_text(transcript):
             lines.append(f"\n=== ROUND {current} ===")
         lines.append(f"{t['speaker']}: {t['text']}")
     return "\n".join(lines).strip()
+
+
+# ---------- Source checks for EVIDENCE claims ----------
+
+STOPWORDS = set("""a an the and or but if of to in on at for from by with without as is are was were be been being
+this that these those it its you your yours i me my we our they their them he she his her will would can could should
+may might must do does did have has had not no than then so very more most less least much many any some such only
+just also into over under after before about because while when where which who whom what how why all each every""".split())
+
+
+def search_query(claim):
+    """Keep the meaningful words of a claim, so an encyclopedia search can match it."""
+    words = re.findall(r"[A-Za-z0-9][A-Za-z0-9\-\.%]*", claim)
+    keep = [w for w in words if w.lower() not in STOPWORDS]
+    return " ".join(keep[:8]) or claim[:80]
+
+
+# Wikipedia requires a contact address in the client name; the team chose the public project repo.
+WIKI_AGENT = os.environ.get("AGORA_WIKI_AGENT", "AGORA-prototype/0.1 (https://github.com/anshu3006/devil-advocate-councelling)")
+
+
+async def tavily_search(client, claim_text):
+    """Up to three web sources from Tavily, or [] when no key is set."""
+    key = os.environ.get("TAVILY_API_KEY", "")
+    if not key:
+        return []
+    resp = await client.post("https://api.tavily.com/search", timeout=12,
+                             json={"api_key": key, "query": claim_text[:300], "max_results": 3,
+                                   "search_depth": "basic"})
+    resp.raise_for_status()
+    return [{"title": r.get("title", ""), "url": r.get("url", ""), "text": (r.get("content") or "")[:900]}
+            for r in resp.json().get("results", [])[:3] if r.get("url")]
+
+
+async def wiki_search(client, query, topic=""):
+    """Up to three Wikipedia sources: the claim's own topic article first, then a keyword search."""
+    async def wiki(params, limit):
+        base = {"action": "query", "format": "json", "prop": "extracts|info", "inprop": "url", "explaintext": 1}
+        resp = await client.get("https://en.wikipedia.org/w/api.php", params={**base, **params}, timeout=12,
+                                headers={"User-Agent": WIKI_AGENT})
+        resp.raise_for_status()
+        pages = sorted(resp.json().get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 0))
+        return [{"title": p.get("title", ""), "url": p.get("fullurl", ""), "text": (p.get("extract") or "")[:limit]}
+                for p in pages if p.get("extract")]
+
+    jobs = [wiki({"generator": "search", "gsrsearch": query, "gsrlimit": 3, "exintro": 1, "exsentences": 6}, 700)]
+    if topic:
+        jobs.insert(0, wiki({"titles": topic, "redirects": 1, "exchars": 3500}, 3500))
+    found = await asyncio.gather(*jobs, return_exceptions=True)
+    sources, seen = [], set()
+    for group in found:
+        if isinstance(group, Exception):
+            continue
+        for src in group:
+            if src["title"] not in seen:
+                seen.add(src["title"])
+                sources.append(src)
+    return sources[:3]
+
+
+async def judge_claim(client, claim_text, sources):
+    """Ask a model whether the numbered sources support, contradict or say nothing about the claim."""
+    listing = "\n\n".join(f"[{i + 1}] {s['title']}: {s['text']}" for i, s in enumerate(sources))
+    schema = {
+        "type": "object",
+        "properties": {
+            "verdict": {"type": "string", "enum": ["SUPPORTED", "CONTRADICTED", "UNVERIFIED"]},
+            "source": {"type": "integer", "minimum": 0, "maximum": len(sources)},
+            "note": {"type": "string"},
+        },
+        "required": ["verdict", "source", "note"],
+    }
+    system = (
+        "You check one claim against the numbered source extracts. SUPPORTED only if a source clearly states "
+        "the same thing; CONTRADICTED only if a source clearly states the opposite; otherwise UNVERIFIED, "
+        "including when the sources are about something else. source = the number of the source you relied on, "
+        "or 0 if UNVERIFIED. note = one short sentence on what the source says, under 25 words. Be strict."
+    )
+    return await chat_json(client, "sources", system, f"Claim: {claim_text}\n\nSources:\n{listing}", schema, 200)
+
+
+async def check_claim(client, claim):
+    """Check one EVIDENCE claim: the web via Tavily first, then Wikipedia as the backup."""
+    text = claim["claim"]
+    searches = [
+        ("web", lambda: tavily_search(client, text)),
+        ("Wikipedia", lambda: wiki_search(client, search_query(text), (claim.get("topic") or "").strip())),
+    ]
+    last_note = "No source found for this claim."
+    for via, search in searches:
+        try:
+            sources = await search()
+        except Exception as exc:  # e.g. Tavily quota used up: fall through to Wikipedia
+            print(f"[agora] {via} search failed ({type(exc).__name__} {str(exc)[:100]}); trying backup", flush=True)
+            continue
+        if not sources:
+            continue
+        data = await judge_claim(client, text, sources)
+        verdict = data.get("verdict", "UNVERIFIED")
+        idx = int(data.get("source") or 0)
+        if verdict != "UNVERIFIED" and 1 <= idx <= len(sources):
+            return {"verdict": verdict, "note": data.get("note", ""), "via": via,
+                    "source": {"title": sources[idx - 1]["title"], "url": sources[idx - 1]["url"]}}
+        last_note = data.get("note") or last_note
+    return {"verdict": "UNVERIFIED", "note": last_note}
+
+
+async def add_sources(client, claims):
+    """Check every EVIDENCE claim in parallel. Never holds the debate up for more than 25 seconds."""
+    targets = [c for c in claims if c.get("label") == "EVIDENCE"]
+    if not targets:
+        return claims
+
+    async def one(c):
+        try:
+            c["check"] = await check_claim(client, c)
+        except Exception as exc:
+            print(f"[agora] source check failed ({type(exc).__name__} {str(exc)[:100]})", flush=True)
+            c["check"] = {"verdict": "UNVERIFIED", "note": "The source check could not run."}
+
+    try:
+        await asyncio.wait_for(asyncio.gather(*(one(c) for c in targets)), timeout=25)
+    except asyncio.TimeoutError:
+        for c in targets:
+            c.setdefault("check", {"verdict": "UNVERIFIED", "note": "The source check timed out."})
+    return claims
 
 
 async def track_stances(client, panel, transcript):
@@ -714,6 +844,10 @@ async def debate(ws: WebSocket):
                 try:
                     claims = await tag_claims(client, agent_turns)
                     await send({"type": "claims", "round": round_no, "claims": claims})
+                    if any(c.get("label") == "EVIDENCE" for c in claims):
+                        await send({"type": "stage", "stage": "sources"})
+                        claims = await add_sources(client, claims)
+                        await send({"type": "sources", "round": round_no, "claims": claims})
                 except Exception as exc:  # fact-check failing should not end the debate
                     await send({"type": "notice", "message": f"Fact-check skipped: {exc}"})
                 await send({"type": "stage", "stage": "argue"})

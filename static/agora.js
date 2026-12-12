@@ -322,7 +322,7 @@ if (finePointer && !reduceMotion) {
     ["Isn’t this just ChatGPT with roles?", "ChatGPT can perform a debate: one model writes every character and knows how it ends. AGORA runs one. Each agent is a separate call on its own model family, the Devil’s Advocate can’t be talked out of its role, and the result is a disagreement map and a crux, not a verdict."],
     ["Does AGORA tell me what to do?", "No. It shows where experts agree, where they truly split, and the one or two questions only you can answer. The decision stays yours."],
     ["What stops the agents just agreeing with me?", "Agents are told never to change position because you want them to, only when an argument convinces them. After the debate, the stance tracker shows who held, who was persuaded and who caved."],
-    ["Can I trust the fact-checker?", "It labels each key claim as evidence, opinion or assumption, and treats invented anecdotes or unsourced numbers as assumptions. It does not yet verify claims against sources."],
+    ["Can I trust the fact-checker?", "It labels each key claim as evidence, opinion or assumption, and treats invented anecdotes or unsourced numbers as assumptions. Every evidence claim is then searched on Wikipedia and marked as supported, contradicted or unverified, with a link to the source."],
     ["What about medical, legal or money questions?", "AGORA flags them and asks you to consult a qualified professional. It can help you think the question through, never replace that advice."],
   ];
   const list = $("faqList");
@@ -348,7 +348,7 @@ if (finePointer && !reduceMotion) {
     ["Ask", "Describe your dilemma and set what matters to you. Medical, legal and financial questions get a consult-a-professional notice.", "sliders"],
     ["Assemble", "AGORA seats 2 to 5 experts chosen for your dilemma, plus a Devil’s Advocate and a Future-You.", "seats"],
     ["Argue", "Two rounds, streamed live. In round two every agent must rebut the strongest opposing claim. Interject any time.", "argue"],
-    ["Map", "Claims are labelled, stances audited, and the splits drawn as a map of who stands where.", "tags"],
+    ["Map", "Claims are labelled, evidence is checked against sources, stances are audited, and the splits are drawn as a map of who stands where.", "tags"],
     ["Advise", "A brief weighted by your priorities, ending in the crux: the question only you can answer.", "crux"],
   ];
   const wrap = $("steps");
@@ -472,13 +472,14 @@ function updateSummary() {
 function collapseAsk(on) { $("askCard").classList.toggle("collapsed", on); updateSummary(); }
 
 function setStage(s) {
-  const shown = s === "factcheck" || s === "stance" ? "argue" : s;
+  const shown = s === "factcheck" || s === "stance" || s === "sources" ? "argue" : s;
   const order = ["ask", "assemble", "argue", "map", "done"];
   const at = order.indexOf(shown);
   document.querySelectorAll("#stages div").forEach((d, i) => { d.className = i === at && s !== "done" ? "on" : i <= at ? "past" : ""; });
   const msg = {
     assemble: "Seating experts suited to your dilemma…",
     factcheck: "The fact-checker is labelling the key claims…",
+    sources: "Checking evidence claims against sources…",
     stance: "Checking who held their ground and who gave way…",
     map: "Mapping agreements, splits and the crux…",
     done: "",
@@ -638,8 +639,18 @@ function handle(m) {
         const target = turnEls[m.round + ":" + agentIndexByName(c.speaker)];
         if (!target) continue;
         const row = el("div", "claim");
+        row.dataset.claim = c.claim;
         row.append(el("span", "tag " + c.label, c.label[0] + c.label.slice(1).toLowerCase()), el("span", null, c.claim), el("em", null, c.why));
         target.querySelector(".claims").appendChild(row);
+        if (c.check) addCheck(row, c.check);
+      }
+      break;
+    case "sources":
+      for (const c of m.claims || []) {
+        if (!c.check) continue;
+        const target = turnEls[m.round + ":" + agentIndexByName(c.speaker)];
+        const row = target && [...target.querySelectorAll(".claim")].find(r => r.dataset.claim === c.claim);
+        if (row && !row.querySelector(".check")) addCheck(row, c.check);
       }
       break;
     case "stances": renderStances(m.stances || []); break;
@@ -661,6 +672,20 @@ function handle(m) {
     case "notice": setStatus(m.message); break;
     case "error": showError(m.message); break;
   }
+}
+
+/* Source verdict under an EVIDENCE claim */
+function addCheck(row, check) {
+  const labels = { SUPPORTED: "Source agrees", CONTRADICTED: "Source disagrees", UNVERIFIED: "No supporting source" };
+  const line = el("div", "check " + (check.verdict || "UNVERIFIED"));
+  line.appendChild(el("span", "check-verdict", labels[check.verdict] || labels.UNVERIFIED));
+  if (check.note) line.appendChild(el("span", "check-note", check.note));
+  if (check.source && /^https:\/\//.test(check.source.url || "")) {
+    const a = el("a", "check-link", (check.source.title || "Source") + (check.via === "web" ? " · web" : check.via ? " · " + check.via : ""));
+    a.href = check.source.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+    line.appendChild(a);
+  }
+  row.appendChild(line);
 }
 
 /* Stance tracker */
