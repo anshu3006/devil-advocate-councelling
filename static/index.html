@@ -76,6 +76,21 @@
   .mapbox.side b { display: block; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-bottom: 3px; }
   #printHead { display: none; }
   #brief button { margin: 0 8px 8px 0; }
+  .stance-sum { font: 600 16px system-ui, sans-serif; margin: 0 0 12px; }
+  .stance-row { display: grid; grid-template-columns: 170px 92px 1fr; gap: 12px; align-items: start; padding: 10px 0; border-top: 1px solid var(--line); font: 14px/1.45 system-ui, sans-serif; }
+  .stance-row .who { font-weight: 700; color: var(--col); }
+  .stance-row .path { color: var(--ink); }
+  .stance-row .path i { display: block; color: var(--muted); margin-top: 2px; }
+  .verdict { display: inline-block; font: 700 11px system-ui, sans-serif; letter-spacing: 0.06em; color: #fff; border-radius: 4px; padding: 2px 7px; }
+  .verdict.HELD { background: var(--evidence); } .verdict.SHIFTED { background: var(--opinion); } .verdict.CAVED { background: #a8322f; }
+  .turn .verdict { margin-left: 8px; vertical-align: 1px; }
+  @media (max-width: 640px) { .stance-row { grid-template-columns: 1fr; gap: 4px; } }
+  #pastList { max-height: 260px; overflow-y: auto; border-top: 1px solid var(--line); }
+  .past { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); font: 14px/1.4 system-ui, sans-serif; }
+  .past .when { color: var(--muted); white-space: nowrap; font-size: 12.5px; min-width: 110px; }
+  .past .what { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .past .demo-tag { font: 700 10.5px system-ui, sans-serif; letter-spacing: 0.06em; color: #fff; background: var(--accent); border-radius: 4px; padding: 1px 6px; margin-right: 6px; }
+  .past button { padding: 5px 12px; font-size: 13px; }
   .hidden { display: none; }
   @media print {
     * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -111,6 +126,10 @@
     <div class="sliders" id="sliders"></div>
     <button id="go">Convene the council</button>
     <button id="replay" class="ghost hidden">Replay saved demo</button>
+    <div id="pastBox" class="hidden">
+      <h2 style="margin-top:20px">Past debates</h2>
+      <div id="pastList"></div>
+    </div>
   </div>
 
   <div id="printHead" class="card"><h2>Dilemma</h2><p id="printDilemma"></p><p id="printPriorities" class="note"></p></div>
@@ -153,7 +172,7 @@ const PRIORITIES = ["money", "growth", "stability", "wellbeing"];
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
-let ws, panel = [], brief = null, round = 0, liveText = null, replaying = false;
+let ws, panel = [], brief = null, round = 0, liveText = null, replaying = false, interjected = false;
 const turnEls = {};  // "round:agentIndex" -> turn element
 
 // Sliders
@@ -171,7 +190,7 @@ const weights = () => Object.fromEntries(PRIORITIES.map(p => [p, +$("p_" + p).va
 document.querySelectorAll("[data-ex]").forEach(a => a.onclick = () => $("dilemma").value = a.dataset.ex);
 
 function setStage(s) {
-  const shown = s === "factcheck" ? "argue" : s;
+  const shown = s === "factcheck" || s === "stance" ? "argue" : s;
   const order = ["ask", "assemble", "argue", "map", "done"];
   const at = order.indexOf(shown);
   document.querySelectorAll("#stages div").forEach((d, i) => {
@@ -180,6 +199,7 @@ function setStage(s) {
   const msg = {
     assemble: "Choosing experts suited to your dilemma…",
     factcheck: "Fact-checker is labelling the key claims…",
+    stance: "Checking who held their ground and who gave way…",
     map: "Mapping agreements, splits and the crux…",
     done: "",
   };
@@ -252,7 +272,9 @@ function handle(m) {
     }
     case "token": if (liveText) liveText.textContent += m.text; break;
     case "turn_end": if (liveText) liveText.classList.remove("live"); $("status").textContent = ""; break;
+    case "stances": renderStances(m.stances); break;
     case "interjection": {
+      interjected = true;
       const t = el("div", "turn user");
       t.append(el("div", "who", "You"), el("div", "text", m.text));
       $("debate").appendChild(t);
@@ -291,14 +313,46 @@ const PAUSE = { token: 40, stage: 500, panel: 900, round: 700, turn_start: 400, 
 
 fetch("/api/replay").then(r => { if (r.ok) $("replay").classList.remove("hidden"); }).catch(() => {});
 
-$("replay").onclick = async () => {
-  const resp = await fetch("/api/replay");
-  if (!resp.ok) return showError("No recorded debate found.");
+function formatWhen(iso) {
+  const d = new Date(iso);
+  if (isNaN(d)) return iso;
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short" }) + ", " +
+         d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+
+async function loadPast() {
+  let items = [];
+  try { items = await fetch("/api/replays").then(r => r.ok ? r.json() : []); } catch (e) { return; }
+  if (!items.length) return;
+  const list = $("pastList");
+  list.textContent = "";
+  for (const it of items) {
+    const row = el("div", "past");
+    const what = el("div", "what");
+    if (it.id === "demo") what.appendChild(el("span", "demo-tag", "DEMO"));
+    what.appendChild(document.createTextNode(it.dilemma));
+    what.title = it.dilemma;
+    const btn = el("button", "ghost", "Replay");
+    btn.onclick = () => playReplay(it.id);
+    row.append(el("div", "when", formatWhen(it.saved_at)), what, btn);
+    list.appendChild(row);
+  }
+  $("pastBox").classList.remove("hidden");
+}
+loadPast();
+
+$("replay").onclick = () => playReplay("demo");
+
+async function playReplay(id) {
+  if (replaying || $("go").disabled) return;
+  const resp = await fetch("/api/replays/" + encodeURIComponent(id));
+  if (!resp.ok) return showError("That recorded debate could not be found.");
   const rec = await resp.json();
   replaying = true;
   $("error").classList.add("hidden");
   $("go").disabled = true;
   $("replay").disabled = true;
+  $("pastBox").classList.add("hidden");
   $("dilemma").value = rec.dilemma;
   $("dilemma").readOnly = true;
   for (const p of PRIORITIES) {
@@ -309,13 +363,38 @@ $("replay").onclick = async () => {
     await sleep(PAUSE[ev.type] || 200);
     handle(ev);
   }
-};
+}
 
 $("pin").onclick = async () => {
   const resp = await fetch("/api/replay/pin", { method: "POST" });
   $("pin").textContent = resp.ok ? "Saved as the demo replay" : "Could not save this run";
   $("pin").disabled = true;
 };
+
+// ---------- Stance tracker ----------
+function renderStances(stances) {
+  const count = v => stances.filter(x => x.verdict === v).length;
+  const card = el("div", "card stances");
+  card.appendChild(el("h2", null, "Did the council hold its ground?"));
+  const parts = [`${count("HELD")} of ${stances.length} held their position`];
+  if (count("SHIFTED")) parts.push(`${count("SHIFTED")} changed their mind for a stated reason`);
+  parts.push(count("CAVED") ? `${count("CAVED")} gave way without a reason` : "none gave way without a reason");
+  card.appendChild(el("p", "stance-sum", parts.join(" · ") + (interjected ? ", after your interjection." : ".")));
+  for (const x of stances) {
+    const idx = panel.findIndex(a => a.name === x.agent);
+    const row = el("div", "stance-row");
+    row.style.setProperty("--col", `var(--c${(idx < 0 ? 0 : idx) % 6})`);
+    const path = el("div", "path", x.verdict === "HELD" ? x.final : `${x.opening} → ${x.final}`);
+    path.appendChild(el("i", null, x.reason));
+    const badge = el("div"); badge.appendChild(el("span", "verdict " + x.verdict, x.verdict));
+    row.append(el("div", "who", x.agent), badge, path);
+    card.appendChild(row);
+    const last = turnEls[round + ":" + idx];
+    if (last) last.querySelector(".who").appendChild(el("span", "verdict " + x.verdict, x.verdict));
+  }
+  $("debate").appendChild(card);
+  card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
 
 // ---------- Disagreement map (plain SVG, no libraries) ----------
 function svgEl(tag, attrs) {

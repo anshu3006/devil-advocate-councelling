@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -50,6 +51,13 @@ PROVIDERS = {
         "model": os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"),
         "extra": {"reasoning_effort": "low"},
     },
+    "openrouter": {
+        "label": "OpenRouter",
+        "base": "https://openrouter.ai/api/v1",
+        "key": os.environ.get("OPENROUTER_API_KEY", ""),
+        "model": os.environ.get("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        "extra": {},
+    },
 }
 
 # Which provider handles which step. Change one here, or set e.g. AGORA_ROUTE_BRIEF=groq in .env.
@@ -58,9 +66,10 @@ ROUTES = {
     "assemble": "ollama",
     "expert0": "gemini",
     "expert1": "groq",
-    "devil": "groq",
+    "devil": "openrouter",
     "future": "gemini",
     "factcheck": "groq",
+    "stance": "groq",
     "brief": "gemini",
 }
 for _step in ROUTES:
@@ -79,7 +88,8 @@ def model_label(step):
         return f"Local {MODEL.split(':')[0]}"
     if provider["label"] == "Gemini":
         return "Gemini"
-    return f"{provider['model'].split('/')[-1]} ({provider['label']})"
+    name = provider["model"].split("/")[-1].removesuffix(":free")
+    return f"{name} ({provider['label']})"
 
 EXPERTS = int(os.environ.get("AGORA_EXPERTS", "2"))  # plus Devil's Advocate and Future-You
 ROUNDS = int(os.environ.get("AGORA_ROUNDS", "2"))
@@ -98,11 +108,32 @@ STATIC = Path(__file__).parent / "static"
 REPLAYS = Path(__file__).parent / "replays"
 LATEST = REPLAYS / "latest.json"  # most recent finished debate, overwritten each run
 DEMO = REPLAYS / "demo.json"      # the pinned run that the Replay button plays
+HISTORY = REPLAYS / "history"     # every finished debate, one file each
+HISTORY_ID = re.compile(r"^\d{8}-\d{6}$")
+
+
+def migrate_latest():
+    """Keep the run saved before history existed, so it shows in the list."""
+    if LATEST.exists() and not (HISTORY.exists() and any(HISTORY.glob("*.json"))):
+        HISTORY.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.fromtimestamp(LATEST.stat().st_mtime).strftime("%Y%m%d-%H%M%S")
+        shutil.copyfile(LATEST, HISTORY / f"{stamp}.json")
+
+
+migrate_latest()
+
+
+def replay_path(replay_id):
+    if replay_id == "demo":
+        return DEMO
+    if HISTORY_ID.match(replay_id):
+        return HISTORY / f"{replay_id}.json"
+    return None
 
 
 @app.get("/")
 async def index():
-    return FileResponse(STATIC / "index.html")
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/config")
@@ -122,6 +153,45 @@ async def get_replay():
         if path.exists():
             return FileResponse(path, media_type="application/json")
     return JSONResponse({"error": "No recorded debate yet."}, status_code=404)
+
+
+@app.get("/api/replays")
+async def list_replays():
+    """Every saved debate, newest first, with the pinned demo at the top."""
+    items = []
+    paths = [("demo", DEMO)] + [(p.stem, p) for p in sorted(HISTORY.glob("*.json"), reverse=True)] if HISTORY.exists() else [("demo", DEMO)]
+    for replay_id, path in paths:
+        if not path.exists():
+            continue
+        try:
+            rec = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        when = rec.get("saved_at")
+        if not when and replay_id != "demo":
+            when = datetime.strptime(replay_id, "%Y%m%d-%H%M%S").isoformat(timespec="minutes")
+        if not when:
+            when = datetime.fromtimestamp(path.stat().st_mtime).isoformat(timespec="minutes")
+        items.append({"id": replay_id, "dilemma": rec.get("dilemma", ""), "saved_at": when})
+    return items
+
+
+@app.get("/api/replays/{replay_id}")
+async def get_replay_by_id(replay_id: str):
+    path = replay_path(replay_id)
+    if not path or not path.exists():
+        return JSONResponse({"error": "No such debate."}, status_code=404)
+    return FileResponse(path, media_type="application/json")
+
+
+@app.post("/api/replays/{replay_id}/pin")
+async def pin_replay_by_id(replay_id: str):
+    """Make a saved debate the demo replay."""
+    path = replay_path(replay_id)
+    if not path or replay_id == "demo" or not path.exists():
+        return JSONResponse({"error": "No such debate."}, status_code=404)
+    shutil.copyfile(path, DEMO)
+    return {"ok": True}
 
 
 @app.post("/api/replay/pin")
@@ -331,7 +401,8 @@ def agent_system(agent, dilemma, priorities):
         f"The dilemma: {dilemma} "
         f"What the person values (0-10): {priorities_text(priorities)}. "
         "Speak in first person, directly to the person. Plain text only, no lists, no markdown. "
-        "Be concrete and specific. Maximum 70 words."
+        "Be concrete and specific. Maximum 70 words. You are an AI advisor: never invent personal experiences, "
+        "people you know, or exact statistics. If you give a number, say it is a rough estimate."
     )
 
 
@@ -347,7 +418,9 @@ def turn_prompt(agent, round_no, transcript):
     return (
         f"Debate so far:\n{transcript_text(transcript)}\n\n"
         "Pick the strongest claim made by another council member that you disagree with, name who said it, "
-        "and rebut it. If the USER spoke, respond to them too. End by saying whether your position has shifted."
+        "and rebut it. If the USER spoke, respond to them too, but never change your position just because the user wants "
+        "something; change it only if an argument convinced you, and name that argument. "
+        "End by saying whether your position has shifted."
     )
 
 
@@ -375,10 +448,63 @@ async def tag_claims(client, round_turns):
         "You are a strict fact-checker for a debate. For each speaker, extract their single most important claim "
         "(under 20 words) and label it: EVIDENCE = a verifiable fact or statistic; OPINION = a value judgement; "
         "ASSUMPTION = something taken for granted that may not be true for this person. "
+        "The speakers are AI agents: a personal anecdote, people they claim to know, or a statistic with no source "
+        "is never EVIDENCE; label it ASSUMPTION and say it is unverified. "
         "why = one short sentence justifying the label. Use each speaker's name exactly as written."
     )
     data = await chat_json(client, "factcheck", system, transcript_text(round_turns), schema, max_tokens=500)
     return data["claims"]
+
+
+def rounds_text(transcript):
+    """Transcript grouped by round, so a model can compare openings with final positions."""
+    lines, current = [], None
+    for t in transcript:
+        if t.get("round") != current:
+            current = t.get("round")
+            lines.append(f"\n=== ROUND {current} ===")
+        lines.append(f"{t['speaker']}: {t['text']}")
+    return "\n".join(lines).strip()
+
+
+async def track_stances(client, panel, transcript):
+    """Judge, per agent, whether they held, shifted for a stated reason, or caved."""
+    names = [a["name"] for a in panel]
+    schema = {
+        "type": "object",
+        "properties": {
+            "stances": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "agent": {"type": "string", "enum": names},
+                        "opening": {"type": "string"},
+                        "final": {"type": "string"},
+                        "verdict": {"type": "string", "enum": ["HELD", "SHIFTED", "CAVED"]},
+                        "reason": {"type": "string"},
+                    },
+                    "required": ["agent", "opening", "final", "verdict", "reason"],
+                },
+            }
+        },
+        "required": ["stances"],
+    }
+    system = (
+        "You audit a council debate for sycophancy. For EACH council member, compare the position in their first "
+        "turn with the position in their last turn. opening and final = their recommendation, each under 15 words. "
+        "verdict: HELD = same recommendation at the end (refining it or conceding minor points is still HELD). "
+        "SHIFTED = they changed or clearly softened their recommendation AND named a specific new argument or fact "
+        "from the debate that changed their mind. CAVED = they changed or softened it without naming a new argument "
+        "or fact, or only because the USER said what they want or prefer. "
+        "reason = for SHIFTED, the argument that moved them; for CAVED, what they gave instead; for HELD, the main "
+        "thing they held firm against. Under 20 words. Judge only from the text; do not be generous. "
+        f"Include every one of: {names}."
+    )
+    data = await chat_json(client, "stance", system, rounds_text(transcript), schema, max_tokens=700)
+    order = {n: i for i, n in enumerate(names)}
+    stances = [x for x in data["stances"] if x.get("agent") in order]
+    return sorted(stances, key=lambda x: order[x["agent"]])
 
 
 async def make_brief(client, dilemma, options, transcript):
@@ -463,6 +589,8 @@ async def debate(ws: WebSocket):
         events.append(msg)
         await ws.send_json(msg)
 
+    state = {"round": 1}
+
     def take_interjections(transcript):
         """Move any user interjections that arrived into the transcript."""
         added = []
@@ -471,7 +599,7 @@ async def debate(ws: WebSocket):
             if msg is None:
                 raise WebSocketDisconnect()
             if msg.get("type") == "interject" and msg.get("text", "").strip():
-                turn = {"speaker": "USER", "text": msg["text"].strip()[:500]}
+                turn = {"speaker": "USER", "text": msg["text"].strip()[:500], "round": state["round"]}
                 transcript.append(turn)
                 added.append(turn)
         return added
@@ -496,6 +624,7 @@ async def debate(ws: WebSocket):
             transcript = []
             await send({"type": "stage", "stage": "argue"})
             for round_no in range(1, ROUNDS + 1):
+                state["round"] = round_no
                 await send({"type": "round", "round": round_no, "of": ROUNDS})
                 round_start = len(transcript)
                 for idx, agent in enumerate(panel):
@@ -511,7 +640,7 @@ async def debate(ws: WebSocket):
                     ):
                         text += piece
                         await send({"type": "token", "agent": idx, "text": piece})
-                    transcript.append({"speaker": agent["name"], "text": text.strip()})
+                    transcript.append({"speaker": agent["name"], "text": text.strip(), "round": round_no})
                     await send({"type": "turn_end", "agent": idx})
 
                 await send({"type": "stage", "stage": "factcheck"})
@@ -523,14 +652,25 @@ async def debate(ws: WebSocket):
                     await send({"type": "notice", "message": f"Fact-check skipped: {exc}"})
                 await send({"type": "stage", "stage": "argue"})
 
+            if ROUNDS > 1:
+                await send({"type": "stage", "stage": "stance"})
+                try:
+                    stances = await track_stances(client, panel, transcript)
+                    await send({"type": "stances", "stances": stances})
+                except Exception as exc:  # the tracker failing should not end the debate
+                    await send({"type": "notice", "message": f"Stance tracker skipped: {exc}"})
+
             await send({"type": "stage", "stage": "map"})
             brief = await make_brief(client, dilemma, options, transcript)
             await send({"type": "brief", "brief": brief})
             await send({"type": "stage", "stage": "done"})
 
-        REPLAYS.mkdir(exist_ok=True)
-        recording = {"dilemma": dilemma, "priorities": priorities, "model": MODEL, "events": events}
+        HISTORY.mkdir(parents=True, exist_ok=True)
+        now = datetime.now()
+        recording = {"dilemma": dilemma, "priorities": priorities, "model": MODEL,
+                     "saved_at": now.isoformat(timespec="minutes"), "events": events}
         LATEST.write_text(json.dumps(recording), encoding="utf-8")
+        (HISTORY / f"{now.strftime('%Y%m%d-%H%M%S')}.json").write_text(json.dumps(recording), encoding="utf-8")
         if not DEMO.exists():
             shutil.copyfile(LATEST, DEMO)
     except WebSocketDisconnect:
