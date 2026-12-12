@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGORA — a council that argues before you decide</title>
+<style>
+  :root {
+    --bg: #f6f1e7; --card: #fffdf8; --ink: #23201b; --muted: #766e62; --line: #e2d9c8;
+    --accent: #b4532a; --accent-ink: #fff;
+    --evidence: #1f7a4d; --opinion: #2f5fa8; --assumption: #b0701a;
+    --c0: #2f5fa8; --c1: #1f7a4d; --c2: #a8322f; --c3: #7a3fa0; --c4: #b0701a; --c5: #0f7f86;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 Georgia, "Times New Roman", serif; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 28px 18px 80px; }
+  header h1 { margin: 0; font-size: 40px; letter-spacing: 0.14em; }
+  header p { margin: 4px 0 22px; color: var(--muted); font-style: italic; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin-bottom: 16px; }
+  h2 { font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; font-family: system-ui, sans-serif; }
+  textarea, input[type=text] { width: 100%; font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); }
+  textarea { min-height: 84px; resize: vertical; }
+  button { font: 600 15px system-ui, sans-serif; background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 8px; padding: 10px 18px; cursor: pointer; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  button.ghost { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+  .sliders { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 20px; margin: 14px 0; }
+  .sliders label { font: 14px system-ui, sans-serif; display: flex; flex-direction: column; gap: 2px; text-transform: capitalize; }
+  .sliders span { color: var(--muted); float: right; }
+  input[type=range] { accent-color: var(--accent); width: 100%; }
+  .examples { font: 13px system-ui, sans-serif; color: var(--muted); margin-top: 8px; }
+  .examples a { color: var(--accent); cursor: pointer; text-decoration: underline; margin-right: 10px; }
+  .stages { display: flex; gap: 6px; margin-bottom: 16px; font: 600 12px system-ui, sans-serif; letter-spacing: 0.08em; text-transform: uppercase; }
+  .stages div { flex: 1; text-align: center; padding: 8px 4px; border-radius: 6px; background: #ebe3d3; color: var(--muted); }
+  .stages div.on { background: var(--accent); color: #fff; }
+  .stages div.past { background: #d9c9b0; color: var(--ink); }
+  .banner { background: #fff4d6; border: 1px solid #e5c56b; border-radius: 8px; padding: 10px 14px; margin-bottom: 16px; font: 14px system-ui, sans-serif; }
+  .error { background: #fde4e1; border-color: #e0958d; }
+  .panel { display: flex; flex-wrap: wrap; gap: 10px; }
+  .seat { flex: 1 1 180px; border-left: 4px solid var(--col); padding: 4px 0 4px 10px; }
+  .seat b { font-family: system-ui, sans-serif; font-size: 15px; color: var(--col); }
+  .seat small.model { margin-top: 4px; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--col); opacity: 0.8; }
+  .seat small { display: block; color: var(--muted); font: 13px/1.4 system-ui, sans-serif; }
+  .round { text-align: center; color: var(--muted); font: 600 12px system-ui, sans-serif; letter-spacing: 0.12em; text-transform: uppercase; margin: 18px 0 10px; }
+  .turn { border-left: 4px solid var(--col); background: var(--card); border-radius: 0 8px 8px 0; padding: 10px 14px; margin-bottom: 10px; border-top: 1px solid var(--line); border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  .turn .who { font: 700 14px system-ui, sans-serif; color: var(--col); }
+  .turn.user { --col: var(--ink); background: #efe8da; }
+  .turn .text.live::after { content: "▍"; animation: blink 1s steps(2) infinite; color: var(--col); }
+  @keyframes blink { 50% { opacity: 0; } }
+  .claim { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); font: 13px/1.45 system-ui, sans-serif; }
+  .tag { display: inline-block; font-weight: 700; font-size: 11px; letter-spacing: 0.06em; color: #fff; border-radius: 4px; padding: 1px 6px; margin-right: 6px; }
+  .tag.EVIDENCE { background: var(--evidence); } .tag.OPINION { background: var(--opinion); } .tag.ASSUMPTION { background: var(--assumption); }
+  .claim i { color: var(--muted); }
+  .status { color: var(--muted); font: italic 14px system-ui, sans-serif; margin: 8px 0; min-height: 20px; }
+  .interject { display: flex; gap: 8px; margin: 14px 0; }
+  .map { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 640px) { .map { grid-template-columns: 1fr; } }
+  .map ul { margin: 0; padding-left: 18px; }
+  .split { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
+  .split b { display: block; margin-bottom: 6px; }
+  .split .sides { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font: 13px/1.45 system-ui, sans-serif; }
+  .split .sides div { background: #f3ecdf; border-radius: 6px; padding: 8px; }
+  .crux { background: #23201b; color: #f6f1e7; border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; }
+  .crux h2 { color: #d8b79f; }
+  .crux p { margin: 6px 0; font-size: 19px; }
+  .opt { margin-bottom: 14px; }
+  .opt .row { display: flex; justify-content: space-between; font-family: system-ui, sans-serif; font-weight: 600; }
+  .bar { height: 12px; background: #ebe3d3; border-radius: 6px; overflow: hidden; margin: 4px 0; }
+  .bar div { height: 100%; background: var(--accent); transition: width 0.3s; }
+  .opt small { color: var(--muted); font: 13px system-ui, sans-serif; }
+  .note { color: var(--muted); font: 13px system-ui, sans-serif; margin-top: 8px; }
+  #agree { margin: 0; padding-left: 18px; }
+  #mapGraph svg { width: 100%; height: auto; display: block; }
+  .mapbox { font: 12.5px/1.4 system-ui, sans-serif; height: 100%; box-sizing: border-box; border-radius: 8px; padding: 8px 10px; overflow: hidden; }
+  .mapbox.issue { background: #23201b; color: #f6f1e7; font-weight: 600; font-size: 13.5px; display: flex; align-items: center; justify-content: center; text-align: center; }
+  .mapbox.side { background: #f3ecdf; border: 1px solid var(--line); color: var(--ink); }
+  .mapbox.side b { display: block; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-bottom: 3px; }
+  #printHead { display: none; }
+  #brief button { margin: 0 8px 8px 0; }
+  .hidden { display: none; }
+  @media print {
+    * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    body { background: #fff; }
+    .wrap { max-width: none; padding: 0; }
+    #askCard, .stages, #interjectBox, #status, #recorded, #error, button, .note.screen { display: none !important; }
+    #printHead { display: block; }
+    .card, .turn, .crux, .opt { break-inside: avoid; }
+    .crux { break-before: page; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>AGORA</h1>
+    <p>A council of AI agents that argue before you decide.</p>
+  </header>
+
+  <div class="stages" id="stages">
+    <div data-s="ask" class="on">Ask</div><div data-s="assemble">Assemble</div><div data-s="argue">Argue</div><div data-s="map">Map</div><div data-s="done">Advise</div>
+  </div>
+
+  <div class="card" id="askCard">
+    <h2>Your dilemma</h2>
+    <textarea id="dilemma" placeholder="e.g. I'm a final-year ECE student. Should I take the campus placement or prepare for GATE?"></textarea>
+    <div class="examples">Try:
+      <a data-ex="I'm a final-year ECE student. Should I take the campus placement offer or spend a year preparing for GATE?">Placement or GATE</a>
+      <a data-ex="Should I join an early-stage startup at lower pay or accept an offer from a large service company?">Startup or big company</a>
+      <a data-ex="Should I move to another city for a better job or stay near my family?">Move or stay</a>
+    </div>
+    <h2 style="margin-top:16px">What matters most to you</h2>
+    <div class="sliders" id="sliders"></div>
+    <button id="go">Convene the council</button>
+    <button id="replay" class="ghost hidden">Replay saved demo</button>
+  </div>
+
+  <div id="printHead" class="card"><h2>Dilemma</h2><p id="printDilemma"></p><p id="printPriorities" class="note"></p></div>
+  <div id="recorded" class="banner hidden">Recording of a real AGORA run, played back. Nothing is being generated right now.</div>
+  <div id="safety" class="banner hidden"></div>
+  <div id="error" class="banner error hidden"></div>
+
+  <div class="card hidden" id="panelCard"><h2>The council</h2><div class="panel" id="panel"></div></div>
+
+  <div id="debate"></div>
+  <div class="status" id="status"></div>
+
+  <div class="interject hidden" id="interjectBox">
+    <input type="text" id="interjectText" placeholder="Interject: add a fact or push back, the council hears it on the next turn">
+    <button class="ghost" id="interjectBtn">Interject</button>
+  </div>
+
+  <div id="brief" class="hidden">
+    <div class="crux"><h2>The crux: only you can answer</h2><div id="crux"></div></div>
+    <div class="card">
+      <h2>Disagreement map</h2>
+      <div id="mapGraph"></div>
+      <div class="note">A solid circle is a council member holding that side. A dashed circle did not take either side on this question.</div>
+      <h2 style="margin-top:14px">Common ground</h2>
+      <ul id="agree"></ul>
+    </div>
+    <div class="card">
+      <h2>How each option fits your priorities</h2>
+      <div id="options"></div>
+      <div class="note screen">Move the sliders above to re-weigh the same debate. AGORA does not pick for you; the scores are the council's estimates.</div>
+    </div>
+    <button id="pdf">Download brief as PDF</button>
+    <button class="ghost" onclick="location.reload()">Ask another dilemma</button>
+    <button class="ghost hidden" id="pin">Save this run as the demo replay</button>
+  </div>
+</div>
+
+<script>
+const PRIORITIES = ["money", "growth", "stability", "wellbeing"];
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+let ws, panel = [], brief = null, round = 0, liveText = null, replaying = false;
+const turnEls = {};  // "round:agentIndex" -> turn element
+
+// Sliders
+for (const p of PRIORITIES) {
+  const label = el("label");
+  const val = el("span", null, "5");
+  const input = el("input"); input.type = "range"; input.min = 0; input.max = 10; input.value = 5; input.id = "p_" + p;
+  input.oninput = () => { val.textContent = input.value; renderOptions(); };
+  const head = el("div", null, p); head.appendChild(val);
+  label.append(head, input);
+  $("sliders").appendChild(label);
+}
+const weights = () => Object.fromEntries(PRIORITIES.map(p => [p, +$("p_" + p).value]));
+
+document.querySelectorAll("[data-ex]").forEach(a => a.onclick = () => $("dilemma").value = a.dataset.ex);
+
+function setStage(s) {
+  const shown = s === "factcheck" ? "argue" : s;
+  const order = ["ask", "assemble", "argue", "map", "done"];
+  const at = order.indexOf(shown);
+  document.querySelectorAll("#stages div").forEach((d, i) => {
+    d.className = i === at ? "on" : i < at ? "past" : "";
+  });
+  const msg = {
+    assemble: "Choosing experts suited to your dilemma…",
+    factcheck: "Fact-checker is labelling the key claims…",
+    map: "Mapping agreements, splits and the crux…",
+    done: "",
+  };
+  if (s in msg) $("status").textContent = msg[s];
+}
+
+function showError(message) {
+  $("error").textContent = message;
+  $("error").classList.remove("hidden");
+  $("status").textContent = "";
+  $("go").disabled = false;
+}
+
+$("go").onclick = () => {
+  const dilemma = $("dilemma").value.trim();
+  if (!dilemma) return showError("Please enter a dilemma first.");
+  $("error").classList.add("hidden");
+  $("go").disabled = true;
+  $("dilemma").readOnly = true;
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  ws.onopen = () => ws.send(JSON.stringify({ dilemma, priorities: weights() }));
+  ws.onmessage = e => handle(JSON.parse(e.data));
+  ws.onerror = () => showError("Connection to the AGORA server failed.");
+};
+
+function sendInterjection() {
+  const text = $("interjectText").value.trim();
+  if (!text || !ws || ws.readyState !== 1) return;
+  ws.send(JSON.stringify({ type: "interject", text }));
+  $("interjectText").value = "";
+  $("status").textContent = "Your interjection will be heard before the next speaker.";
+}
+$("interjectBtn").onclick = sendInterjection;
+$("interjectText").onkeydown = e => { if (e.key === "Enter") sendInterjection(); };
+
+function handle(m) {
+  switch (m.type) {
+    case "safety":
+      if (m.areas.length) {
+        $("safety").textContent = "This looks like a " + m.areas.join(" / ") +
+          " question. AGORA can help you think it through, but please consult a qualified professional before acting.";
+        $("safety").classList.remove("hidden");
+      }
+      break;
+    case "stage": setStage(m.stage); if (m.stage === "done") $("interjectBox").classList.add("hidden"); break;
+    case "panel":
+      panel = m.panel;
+      panel.forEach((a, i) => {
+        const seat = el("div", "seat"); seat.style.setProperty("--col", `var(--c${i % 6})`);
+        seat.append(el("b", null, a.name), el("small", null, a.stance));
+        if (a.model) seat.appendChild(el("small", "model", a.model));
+        $("panel").appendChild(seat);
+      });
+      $("panelCard").classList.remove("hidden");
+      if (!replaying) $("interjectBox").classList.remove("hidden");
+      break;
+    case "round":
+      round = m.round;
+      $("debate").appendChild(el("div", "round", m.round === 1 ? "Round 1 · Opening positions" : `Round ${m.round} · Cross-examination`));
+      break;
+    case "turn_start": {
+      const t = el("div", "turn"); t.style.setProperty("--col", `var(--c${m.agent % 6})`);
+      liveText = el("div", "text live");
+      t.append(el("div", "who", panel[m.agent].name), liveText);
+      $("debate").appendChild(t);
+      turnEls[round + ":" + m.agent] = t;
+      $("status").textContent = panel[m.agent].name + " is speaking…";
+      t.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      break;
+    }
+    case "token": if (liveText) liveText.textContent += m.text; break;
+    case "turn_end": if (liveText) liveText.classList.remove("live"); $("status").textContent = ""; break;
+    case "interjection": {
+      const t = el("div", "turn user");
+      t.append(el("div", "who", "You"), el("div", "text", m.text));
+      $("debate").appendChild(t);
+      break;
+    }
+    case "claims":
+      for (const c of m.claims) {
+        const name = (c.speaker || "").toLowerCase();
+        const idx = panel.findIndex(a => a.name.toLowerCase() === name || name.includes(a.name.toLowerCase()));
+        const target = turnEls[m.round + ":" + idx];
+        if (!target) continue;
+        const row = el("div", "claim");
+        row.append(el("span", "tag " + c.label, c.label), document.createTextNode(c.claim + " "), el("i", null, "— " + c.why));
+        target.appendChild(row);
+      }
+      break;
+    case "brief":
+      brief = m.brief;
+      brief.crux_questions.forEach(q => $("crux").appendChild(el("p", null, q.replace(/^[^:?]{1,40}:\s*/, ""))));
+      brief.agreements.forEach(a => $("agree").appendChild(el("li", null, a)));
+      renderMap();
+      $("printDilemma").textContent = $("dilemma").value;
+      renderOptions();
+      $("brief").classList.remove("hidden");
+      if (!replaying) $("pin").classList.remove("hidden");
+      $("brief").scrollIntoView({ behavior: "smooth" });
+      break;
+    case "notice": $("status").textContent = m.message; break;
+    case "error": showError(m.message); break;
+  }
+}
+
+// ---------- Replay of a recorded debate ----------
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const PAUSE = { token: 40, stage: 500, panel: 900, round: 700, turn_start: 400, turn_end: 500, interjection: 900, claims: 900, brief: 900 };
+
+fetch("/api/replay").then(r => { if (r.ok) $("replay").classList.remove("hidden"); }).catch(() => {});
+
+$("replay").onclick = async () => {
+  const resp = await fetch("/api/replay");
+  if (!resp.ok) return showError("No recorded debate found.");
+  const rec = await resp.json();
+  replaying = true;
+  $("error").classList.add("hidden");
+  $("go").disabled = true;
+  $("replay").disabled = true;
+  $("dilemma").value = rec.dilemma;
+  $("dilemma").readOnly = true;
+  for (const p of PRIORITIES) {
+    if (rec.priorities && rec.priorities[p] != null) { $("p_" + p).value = rec.priorities[p]; $("p_" + p).oninput(); }
+  }
+  $("recorded").classList.remove("hidden");
+  for (const ev of rec.events) {
+    await sleep(PAUSE[ev.type] || 200);
+    handle(ev);
+  }
+};
+
+$("pin").onclick = async () => {
+  const resp = await fetch("/api/replay/pin", { method: "POST" });
+  $("pin").textContent = resp.ok ? "Saved as the demo replay" : "Could not save this run";
+  $("pin").disabled = true;
+};
+
+// ---------- Disagreement map (plain SVG, no libraries) ----------
+function svgEl(tag, attrs) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  return e;
+}
+
+// A side is {agents: [names], position} in new briefs, or one string in older recordings.
+function readSide(side) {
+  let names = [], position = "";
+  if (typeof side === "string") {
+    const cut = side.indexOf(":");  // older briefs read "Names: what they argue"
+    const head = cut > 0 && cut < 90 ? side.slice(0, cut) : side;
+    position = cut > 0 && cut < 90 ? side.slice(cut + 1).trim() : side;
+    names = [head];
+  } else if (side) {
+    position = side.position || "";
+    names = side.agents || [];
+  }
+  const text = names.join(" | ").toLowerCase();
+  const agents = panel.map((a, i) => text.includes(a.name.toLowerCase()) ? i : -1).filter(i => i >= 0);
+  return { agents, position };
+}
+
+function mapBox(x, y, w, h, cls, label, text) {
+  const fo = svgEl("foreignObject", { x, y, width: w, height: h });
+  const box = el("div", "mapbox " + cls);
+  if (label) box.appendChild(el("b", null, label));
+  box.appendChild(document.createTextNode(text));
+  box.title = text;
+  fo.appendChild(box);
+  return fo;
+}
+
+function renderMap() {
+  const W = 800, CH = 350, rows = brief.disagreements.length;
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${rows * CH}`, role: "img", "aria-label": "Map of where the council splits" });
+  brief.disagreements.forEach((d, r) => {
+    const top = r * CH;
+    const a = readSide(d.side_a), b = readSide(d.side_b);
+    b.agents = b.agents.filter(i => !a.agents.includes(i));
+    const neither = panel.map((_, i) => i).filter(i => !a.agents.includes(i) && !b.agents.includes(i));
+
+    // issue -> each side
+    for (const cx of [195, 605]) {
+      svg.appendChild(svgEl("path", { d: `M400 ${top + 66} C400 ${top + 90}, ${cx} ${top + 76}, ${cx} ${top + 104}`, fill: "none", stroke: "#b9ad98", "stroke-width": 2 }));
+    }
+    svg.appendChild(mapBox(230, top + 8, 340, 58, "issue", null, d.issue));
+    svg.appendChild(mapBox(20, top + 104, 350, 128, "side", "Side A", a.position));
+    svg.appendChild(mapBox(430, top + 104, 350, 128, "side", "Side B", b.position));
+    const vs = svgEl("text", { x: 400, y: top + 174, "text-anchor": "middle", "font-family": "system-ui, sans-serif", "font-size": 13, "font-weight": 700, fill: "#766e62" });
+    vs.textContent = "vs";
+    svg.appendChild(vs);
+
+    // agents, linked to the side they hold
+    const place = (list, cx, linked) => list.forEach((idx, n) => {
+      const x = cx + (n - (list.length - 1) / 2) * 110, y = top + 286;
+      const col = `var(--c${idx % 6})`;
+      if (linked) svg.appendChild(svgEl("line", { x1: x, y1: y - 18, x2: cx + (x - cx) * 0.5, y2: top + 232, style: `stroke:${col}`, "stroke-width": 2.5 }));
+      const dot = svgEl("circle", { cx: x, cy: y, r: 18, style: linked ? `fill:${col}` : `fill:#fff;stroke:${col}`, "stroke-width": 2, "stroke-dasharray": linked ? "" : "4 3" });
+      const ini = svgEl("text", { x, y: y + 4.5, "text-anchor": "middle", "font-family": "system-ui, sans-serif", "font-size": 12, "font-weight": 700, style: linked ? "fill:#fff" : `fill:${col}` });
+      ini.textContent = panel[idx].name.split(/[\s-]+/).map(w => w[0]).join("").slice(0, 2).toUpperCase();
+      const name = svgEl("text", { x, y: y + 36, "text-anchor": "middle", "font-family": "system-ui, sans-serif", "font-size": 11.5, style: `fill:${col}` });
+      name.textContent = panel[idx].name;
+      svg.append(dot, ini, name);
+    });
+    place(a.agents, 195, true);
+    place(b.agents, 605, true);
+    place(neither, 400, false);
+  });
+  $("mapGraph").replaceChildren(svg);
+}
+
+$("pdf").onclick = () => {
+  const w = weights();
+  $("printPriorities").textContent = "Priorities: " + PRIORITIES.map(p => `${p} ${w[p]}/10`).join(", ");
+  window.print();
+};
+
+function renderOptions() {
+  if (!brief) return;
+  const w = weights();
+  const total = PRIORITIES.reduce((s, p) => s + w[p], 0) || 1;
+  const box = $("options");
+  box.textContent = "";
+  brief.options
+    .map(o => ({ ...o, fit: PRIORITIES.reduce((s, p) => s + (o.scores[p] || 0) * w[p], 0) / total }))
+    .sort((a, b) => b.fit - a.fit)
+    .forEach(o => {
+      const d = el("div", "opt"), row = el("div", "row"), bar = el("div", "bar"), fill = el("div");
+      row.append(el("span", null, o.name), el("span", null, o.fit.toFixed(1) + " / 10"));
+      fill.style.width = (o.fit * 10) + "%";
+      bar.appendChild(fill);
+      d.append(row, bar, el("small", null, "Biggest risk: " + o.risk));
+      box.appendChild(d);
+    });
+}
+</script>
+</body>
+</html>

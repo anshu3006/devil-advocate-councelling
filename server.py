@@ -1,0 +1,539 @@
+"""AGORA prototype backend: a council of AI agents debates a dilemma live.
+
+Runs on a local Ollama model by default. If GEMINI_API_KEY and/or GROQ_API_KEY are set
+(in the environment or in agora/.env), the steps listed in ROUTES use those providers.
+Start with:
+    python -m uvicorn server:app --app-dir agora --port 8000
+"""
+import asyncio
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+
+import httpx
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse
+
+def load_env_file():
+    """Read KEY=value lines from agora/.env without overriding real environment variables."""
+    path = Path(__file__).parent / ".env"
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+load_env_file()
+
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
+MODEL = os.environ.get("AGORA_MODEL", "qwen3.5:4b")
+
+# Cloud providers, both reached through their OpenAI-compatible endpoints.
+# Model names change over time: set GEMINI_MODEL / GROQ_MODEL in .env to the IDs shown in each console.
+PROVIDERS = {
+    "gemini": {
+        "label": "Gemini",
+        "base": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "key": os.environ.get("GEMINI_API_KEY", ""),
+        "model": os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"),
+        "extra": {"reasoning_effort": "low"},
+    },
+    "groq": {
+        "label": "Llama (Groq)",
+        "base": "https://api.groq.com/openai/v1",
+        "key": os.environ.get("GROQ_API_KEY", ""),
+        "model": os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"),
+        "extra": {},
+    },
+}
+
+# Which provider handles which step. Change one here, or set e.g. AGORA_ROUTE_BRIEF=groq in .env.
+# A step whose provider has no API key runs on local Ollama.
+ROUTES = {
+    "assemble": "ollama",
+    "expert0": "gemini",
+    "expert1": "groq",
+    "devil": "groq",
+    "future": "gemini",
+    "factcheck": "gemini",
+    "brief": "gemini",
+}
+for _step in ROUTES:
+    ROUTES[_step] = os.environ.get(f"AGORA_ROUTE_{_step.upper()}", ROUTES[_step]).lower()
+
+
+def provider_for(step):
+    """Return the cloud provider config for a step, or None to use local Ollama."""
+    provider = PROVIDERS.get(ROUTES.get(step, "ollama"))
+    return provider if provider and provider["key"] else None
+
+
+def model_label(step):
+    provider = provider_for(step)
+    return provider["label"] if provider else f"Local {MODEL.split(':')[0]}"
+
+EXPERTS = int(os.environ.get("AGORA_EXPERTS", "2"))  # plus Devil's Advocate and Future-You
+ROUNDS = int(os.environ.get("AGORA_ROUNDS", "2"))
+TURN_TOKENS = 140
+
+PRIORITIES = ["money", "growth", "stability", "wellbeing"]
+
+HIGH_STAKES = {
+    "medical": r"\b(surgery|medicine|medication|diagnos\w*|treatment|therapy|doctor|symptom\w*|disease|cancer|pregnan\w*|depress\w*|anxiety|dosage|pills?)\b",
+    "legal": r"\b(lawsuit|sue|court|legal|lawyer|divorce|custody|contract|visa|immigration|police|arrest\w*|bail)\b",
+    "financial": r"\b(invest\w*|loan|debt|mortgage|stocks?|crypto\w*|mutual funds?|insurance|emi|tax(es)?|savings)\b",
+}
+
+app = FastAPI(title="AGORA")
+STATIC = Path(__file__).parent / "static"
+REPLAYS = Path(__file__).parent / "replays"
+LATEST = REPLAYS / "latest.json"  # most recent finished debate, overwritten each run
+DEMO = REPLAYS / "demo.json"      # the pinned run that the Replay button plays
+
+
+@app.get("/")
+async def index():
+    return FileResponse(STATIC / "index.html")
+
+
+@app.get("/api/config")
+async def config():
+    return {
+        "model": MODEL,
+        "priorities": PRIORITIES,
+        "rounds": ROUNDS,
+        "routes": {step: model_label(step) for step in ROUTES},
+    }
+
+
+@app.get("/api/replay")
+async def get_replay():
+    """Return the pinned demo recording, or the latest finished debate if none is pinned."""
+    for path in (DEMO, LATEST):
+        if path.exists():
+            return FileResponse(path, media_type="application/json")
+    return JSONResponse({"error": "No recorded debate yet."}, status_code=404)
+
+
+@app.post("/api/replay/pin")
+async def pin_replay():
+    """Keep the latest finished debate as the demo recording."""
+    if not LATEST.exists():
+        return JSONResponse({"error": "No finished debate to save."}, status_code=404)
+    shutil.copyfile(LATEST, DEMO)
+    return {"ok": True}
+
+
+# ---------- Model helpers ----------
+
+async def ollama_stream(client, system, user, max_tokens=TURN_TOKENS):
+    """Yield text chunks from the local model."""
+    body = {
+        "model": MODEL,
+        "think": False,
+        "stream": True,
+        "keep_alive": "30m",
+        "options": {"temperature": 0.8, "num_predict": max_tokens},
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+    }
+    async with client.stream("POST", f"{OLLAMA_URL}/api/chat", json=body) as resp:
+        resp.raise_for_status()
+        async for line in resp.aiter_lines():
+            if not line.strip():
+                continue
+            chunk = json.loads(line)
+            text = chunk.get("message", {}).get("content", "")
+            if text:
+                yield text
+
+
+async def ollama_json(client, system, user, schema, max_tokens=700):
+    """Ask the local model for JSON matching a schema. One retry on bad output."""
+    body = {
+        "model": MODEL,
+        "think": False,
+        "stream": False,
+        "keep_alive": "30m",
+        "format": schema,
+        "options": {"temperature": 0.3, "num_predict": max_tokens},
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+    }
+    last_error = None
+    for _ in range(2):
+        resp = await client.post(f"{OLLAMA_URL}/api/chat", json=body)
+        resp.raise_for_status()
+        try:
+            return json.loads(resp.json()["message"]["content"])
+        except (json.JSONDecodeError, KeyError) as exc:
+            last_error = exc
+    raise RuntimeError(f"Model returned invalid JSON: {last_error}")
+
+
+def cloud_body(provider, system, user, max_tokens, temperature):
+    return {
+        "model": provider["model"],
+        "temperature": temperature,
+        # Generous cap: some cloud models spend part of it on hidden reasoning.
+        "max_tokens": max_tokens * 4 + 1000,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        **provider["extra"],
+    }
+
+
+async def cloud_stream(client, provider, system, user, max_tokens):
+    body = cloud_body(provider, system, user, max_tokens, 0.8)
+    body["stream"] = True
+    headers = {"Authorization": f"Bearer {provider['key']}"}
+    async with client.stream("POST", f"{provider['base']}/chat/completions", json=body, headers=headers) as resp:
+        if resp.status_code >= 400:
+            detail = (await resp.aread()).decode("utf-8", "replace")[:300]
+            raise RuntimeError(f"{provider['label']} returned {resp.status_code}: {detail}")
+        async for line in resp.aiter_lines():
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            choices = json.loads(data).get("choices") or [{}]
+            text = (choices[0].get("delta") or {}).get("content")
+            if text:
+                yield text
+
+
+async def cloud_json(client, provider, system, user, schema, max_tokens):
+    system = f"{system}\nReply with one JSON object only, matching this JSON schema:\n{json.dumps(schema)}"
+    body = cloud_body(provider, system, user, max_tokens, 0.3)
+    body["response_format"] = {"type": "json_object"}
+    headers = {"Authorization": f"Bearer {provider['key']}"}
+    resp = await client.post(f"{provider['base']}/chat/completions", json=body, headers=headers)
+    if resp.status_code >= 400:
+        raise RuntimeError(f"{provider['label']} returned {resp.status_code}: {resp.text[:300]}")
+    return json.loads(resp.json()["choices"][0]["message"]["content"])
+
+
+async def chat_stream(client, step, system, user, max_tokens=TURN_TOKENS):
+    """Stream a reply for a step from its routed provider, falling back to local Ollama."""
+    provider = provider_for(step)
+    started = False
+    if provider:
+        try:
+            async for piece in cloud_stream(client, provider, system, user, max_tokens):
+                started = True
+                yield piece
+            if started:
+                return
+        except Exception as exc:
+            if started:  # part of the reply is already on screen, so do not restart it
+                return
+            print(f"[agora] {step}: {exc}; using local model instead", flush=True)
+    async for piece in ollama_stream(client, system, user, max_tokens):
+        yield piece
+
+
+async def chat_json(client, step, system, user, schema, max_tokens=700):
+    """Get JSON for a step from its routed provider, falling back to local Ollama."""
+    provider = provider_for(step)
+    if provider:
+        try:
+            return await cloud_json(client, provider, system, user, schema, max_tokens)
+        except Exception as exc:
+            print(f"[agora] {step}: {exc}; using local model instead", flush=True)
+    return await ollama_json(client, system, user, schema, max_tokens)
+
+
+# ---------- Debate stages ----------
+
+def safety_check(dilemma):
+    text = dilemma.lower()
+    return [area for area, pattern in HIGH_STAKES.items() if re.search(pattern, text)]
+
+
+def priorities_text(priorities):
+    return ", ".join(f"{k} {priorities.get(k, 5)}/10" for k in PRIORITIES)
+
+
+async def assemble(client, dilemma):
+    schema = {
+        "type": "object",
+        "properties": {
+            "experts": {
+                "type": "array",
+                "minItems": EXPERTS,
+                "maxItems": EXPERTS,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "role": {"type": "string"},
+                        "stance": {"type": "string"},
+                    },
+                    "required": ["name", "role", "stance"],
+                },
+            },
+            "options": {"type": "array", "minItems": 2, "maxItems": 3, "items": {"type": "string"}},
+        },
+        "required": ["experts", "options"],
+    }
+    system = (
+        "You assemble a panel of experts to debate a person's dilemma. "
+        f"Pick exactly {EXPERTS} experts whose professional viewpoints genuinely conflict. "
+        "name = a short job title like 'Career Counsellor'. role = one sentence on their expertise. "
+        "stance = one sentence on the position they will argue. "
+        "options = the choices the person is actually deciding between, each under 6 words. "
+        "Usually exactly 2; add a third only if the dilemma itself names it. Never invent options."
+    )
+    data = await chat_json(client, "assemble", system, f"Dilemma: {dilemma}", schema, max_tokens=350)
+    panel = [dict(e, kind="expert", step=f"expert{i}") for i, e in enumerate(data["experts"][:EXPERTS])]
+    panel.append({
+        "name": "Devil's Advocate",
+        "kind": "devil",
+        "step": "devil",
+        "role": "Challenges whatever the panel is leaning towards.",
+        "stance": "Argues against the emerging majority view and exposes its weakest assumption.",
+    })
+    panel.append({
+        "name": "Future-You",
+        "kind": "future",
+        "step": "future",
+        "role": "The user, speaking from five years in the future.",
+        "stance": "Speaks as the user looking back on this decision, with regrets and gratitude.",
+    })
+    for agent in panel:
+        agent["model"] = model_label(agent["step"])
+    return panel, data["options"][:3]
+
+
+def agent_system(agent, dilemma, priorities):
+    return (
+        f"You are {agent['name']} in a council debating a person's dilemma. {agent['role']} "
+        f"Your position: {agent['stance']} "
+        f"The dilemma: {dilemma} "
+        f"What the person values (0-10): {priorities_text(priorities)}. "
+        "Speak in first person, directly to the person. Plain text only, no lists, no markdown. "
+        "Be concrete and specific. Maximum 70 words."
+    )
+
+
+def transcript_text(transcript):
+    return "\n".join(f"{t['speaker']}: {t['text']}" for t in transcript)
+
+
+def turn_prompt(agent, round_no, transcript):
+    if round_no == 1:
+        if not transcript:
+            return "Give your opening position."
+        return f"Debate so far:\n{transcript_text(transcript)}\n\nGive your opening position. Do not repeat what others said."
+    return (
+        f"Debate so far:\n{transcript_text(transcript)}\n\n"
+        "Pick the strongest claim made by another council member that you disagree with, name who said it, "
+        "and rebut it. If the USER spoke, respond to them too. End by saying whether your position has shifted."
+    )
+
+
+async def tag_claims(client, round_turns):
+    schema = {
+        "type": "object",
+        "properties": {
+            "claims": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "speaker": {"type": "string"},
+                        "claim": {"type": "string"},
+                        "label": {"type": "string", "enum": ["EVIDENCE", "OPINION", "ASSUMPTION"]},
+                        "why": {"type": "string"},
+                    },
+                    "required": ["speaker", "claim", "label", "why"],
+                },
+            }
+        },
+        "required": ["claims"],
+    }
+    system = (
+        "You are a strict fact-checker for a debate. For each speaker, extract their single most important claim "
+        "(under 20 words) and label it: EVIDENCE = a verifiable fact or statistic; OPINION = a value judgement; "
+        "ASSUMPTION = something taken for granted that may not be true for this person. "
+        "why = one short sentence justifying the label. Use each speaker's name exactly as written."
+    )
+    data = await chat_json(client, "factcheck", system, transcript_text(round_turns), schema, max_tokens=500)
+    return data["claims"]
+
+
+async def make_brief(client, dilemma, options, transcript):
+    score_props = {p: {"type": "integer", "minimum": 0, "maximum": 10} for p in PRIORITIES}
+    members = list(dict.fromkeys(t["speaker"] for t in transcript if t["speaker"] != "USER"))
+    side = {
+        "type": "object",
+        "properties": {
+            "agents": {"type": "array", "items": {"type": "string"}},
+            "position": {"type": "string"},
+        },
+        "required": ["agents", "position"],
+    }
+    schema = {
+        "type": "object",
+        "properties": {
+            "agreements": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string"}},
+            "disagreements": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 2,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "issue": {"type": "string"},
+                        "side_a": side,
+                        "side_b": side,
+                    },
+                    "required": ["issue", "side_a", "side_b"],
+                },
+            },
+            "crux_questions": {"type": "array", "minItems": 1, "maxItems": 2, "items": {"type": "string"}},
+            "options": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "scores": {"type": "object", "properties": score_props, "required": PRIORITIES},
+                        "risk": {"type": "string"},
+                    },
+                    "required": ["name", "scores", "risk"],
+                },
+            },
+        },
+        "required": ["agreements", "disagreements", "crux_questions", "options"],
+    }
+    system = (
+        "You are a neutral clerk summarising a council debate into a decision brief. Never pick a winner. "
+        "agreements = points most of the council accepted. "
+        "disagreements = the real splits. issue = the question they split on, under 15 words. "
+        "side_a and side_b each have: agents = the council members holding that side, using exactly these names: "
+        f"{members}; position = what that side argues, under 30 words. A member appears on at most one side. "
+        "crux_questions = the 1 or 2 questions only the person can answer that would settle the choice, "
+        "each under 25 words and addressed to them as 'you'. "
+        f"options = for each of these options: {options}, score 0-10 how well it serves each of "
+        f"{PRIORITIES} according to the debate, and give its biggest risk in one sentence."
+    )
+    user = f"Dilemma: {dilemma}\n\nDebate:\n{transcript_text(transcript)}"
+    return await chat_json(client, "brief", system, user, schema, max_tokens=800)
+
+
+# ---------- WebSocket session ----------
+
+@app.websocket("/ws")
+async def debate(ws: WebSocket):
+    await ws.accept()
+    inbox: asyncio.Queue = asyncio.Queue()
+
+    async def reader():
+        try:
+            while True:
+                await inbox.put(await ws.receive_json())
+        except (WebSocketDisconnect, RuntimeError):
+            await inbox.put(None)
+
+    reader_task = asyncio.create_task(reader())
+
+    events = []  # everything sent to the browser, kept so the debate can be replayed
+
+    async def send(msg):
+        events.append(msg)
+        await ws.send_json(msg)
+
+    def take_interjections(transcript):
+        """Move any user interjections that arrived into the transcript."""
+        added = []
+        while not inbox.empty():
+            msg = inbox.get_nowait()
+            if msg is None:
+                raise WebSocketDisconnect()
+            if msg.get("type") == "interject" and msg.get("text", "").strip():
+                turn = {"speaker": "USER", "text": msg["text"].strip()[:500]}
+                transcript.append(turn)
+                added.append(turn)
+        return added
+
+    try:
+        start = await inbox.get()
+        if start is None:
+            return
+        dilemma = start.get("dilemma", "").strip()[:1000]
+        priorities = start.get("priorities", {})
+        if not dilemma:
+            await send({"type": "error", "message": "Please enter a dilemma."})
+            return
+
+        await send({"type": "safety", "areas": safety_check(dilemma)})
+
+        async with httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=10.0)) as client:
+            await send({"type": "stage", "stage": "assemble"})
+            panel, options = await assemble(client, dilemma)
+            await send({"type": "panel", "panel": panel, "options": options})
+
+            transcript = []
+            await send({"type": "stage", "stage": "argue"})
+            for round_no in range(1, ROUNDS + 1):
+                await send({"type": "round", "round": round_no, "of": ROUNDS})
+                round_start = len(transcript)
+                for idx, agent in enumerate(panel):
+                    for turn in take_interjections(transcript):
+                        await send({"type": "interjection", "text": turn["text"]})
+                    await send({"type": "turn_start", "agent": idx, "round": round_no})
+                    text = ""
+                    async for piece in chat_stream(
+                        client,
+                        agent["step"],
+                        agent_system(agent, dilemma, priorities),
+                        turn_prompt(agent, round_no, transcript),
+                    ):
+                        text += piece
+                        await send({"type": "token", "agent": idx, "text": piece})
+                    transcript.append({"speaker": agent["name"], "text": text.strip()})
+                    await send({"type": "turn_end", "agent": idx})
+
+                await send({"type": "stage", "stage": "factcheck"})
+                agent_turns = [t for t in transcript[round_start:] if t["speaker"] != "USER"]
+                try:
+                    claims = await tag_claims(client, agent_turns)
+                    await send({"type": "claims", "round": round_no, "claims": claims})
+                except Exception as exc:  # fact-check failing should not end the debate
+                    await send({"type": "notice", "message": f"Fact-check skipped: {exc}"})
+                await send({"type": "stage", "stage": "argue"})
+
+            await send({"type": "stage", "stage": "map"})
+            brief = await make_brief(client, dilemma, options, transcript)
+            await send({"type": "brief", "brief": brief})
+            await send({"type": "stage", "stage": "done"})
+
+        REPLAYS.mkdir(exist_ok=True)
+        recording = {"dilemma": dilemma, "priorities": priorities, "model": MODEL, "events": events}
+        LATEST.write_text(json.dumps(recording), encoding="utf-8")
+        if not DEMO.exists():
+            shutil.copyfile(LATEST, DEMO)
+    except WebSocketDisconnect:
+        pass
+    except httpx.ConnectError:
+        await send({"type": "error", "message": "Cannot reach Ollama. Is it running?"})
+    except Exception as exc:
+        try:
+            await send({"type": "error", "message": str(exc)})
+        except Exception:
+            pass
+    finally:
+        reader_task.cancel()
